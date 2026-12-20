@@ -31,6 +31,8 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Log in to Docker Hub
+        id: dh_login
+        continue-on-error: true
         env:
           DH_USER: ${{ secrets.DOCKERHUB_USERNAME }}
           DH_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -60,10 +62,7 @@ jobs:
 
       - name: Extract metadata (Docker Hub)
         id: meta_dh
-        env:
-          DH_USER: ${{ secrets.DOCKERHUB_USERNAME }}
-          DH_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
-        if: env.DH_USER != '' && env.DH_TOKEN != ''
+        if: steps.dh_login.outcome == 'success'
         uses: docker/metadata-action@v5
         with:
           images: ${{ secrets.DOCKERHUB_USERNAME }}/printhub
@@ -72,10 +71,7 @@ jobs:
             type=semver,pattern={{version}}
 
       - name: Build and push to Docker Hub
-        env:
-          DH_USER: ${{ secrets.DOCKERHUB_USERNAME }}
-          DH_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
-        if: env.DH_USER != '' && env.DH_TOKEN != ''
+        if: steps.dh_login.outcome == 'success'
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -88,7 +84,7 @@ jobs:
         env:
           DH_USER: ${{ secrets.DOCKERHUB_USERNAME }}
           DH_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
-        if: env.DH_USER != '' && env.DH_TOKEN != ''
+        if: steps.dh_login.outcome == 'success'
         run: |
           python3 - <<'PY'
           import json, os, urllib.request
