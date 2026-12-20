@@ -1,0 +1,18 @@
+services:
+  printhub:
+    image: ghcr.io/revanox/printhub:latest
+    # Or use Docker Hub:
+    # image: revanox/printhub:latest
+    # Or build locally:
+    # build: .
+    container_name: printhub
+    restart: unless-stopped
+    environment:
+      # Optional: pre-configure a default IPP printer (or add via Web UI)
+      # PRINTER_NAME: My Network Printer
+      # PRINTER_URI: ipp://192.168.1.50:631/ipp/print
+      TZ: Europe/Berlin
+    volumes:
+      - ./data:/data
+    ports:
+      - "8095:8095"
