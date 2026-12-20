@@ -83,3 +83,38 @@ jobs:
           push: true
           tags: ${{ steps.meta_dh.outputs.tags }}
           labels: ${{ steps.meta_dh.outputs.labels }}
+
+      - name: Sync README to Docker Hub (direct API)
+        env:
+          DH_USER: ${{ secrets.DOCKERHUB_USERNAME }}
+          DH_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        if: env.DH_USER != '' && env.DH_TOKEN != ''
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request
+          user = os.environ["DH_USER"].strip().lower()
+          token = os.environ["DH_TOKEN"].strip()
+          req = urllib.request.Request(
+              "https://hub.docker.com/v2/users/login",
+              data=json.dumps({"username": user, "password": token}).encode(),
+              headers={"Content-Type": "application/json"},
+              method="POST",
+          )
+          jwt = json.loads(urllib.request.urlopen(req, timeout=15).read().decode())["token"]
+          with open("README.md", "r", encoding="utf-8") as f:
+              readme = f.read()
+          patch_req = urllib.request.Request(
+              f"https://hub.docker.com/v2/repositories/{user}/printhub/",
+              data=json.dumps({
+                  "description": "Mobile-first web app for shipping label grids & A4 printing (IPP/AirPrint)",
+                  "full_description": readme,
+              }).encode(),
+              headers={
+                  "Content-Type": "application/json",
+                  "Authorization": f"JWT {jwt}",
+              },
+              method="PATCH",
+          )
+          resp = urllib.request.urlopen(patch_req, timeout=15)
+          print("Docker Hub README sync HTTP:", resp.status)
+          PY
