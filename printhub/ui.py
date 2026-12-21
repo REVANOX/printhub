@@ -310,10 +310,10 @@ HTML = """<!doctype html>
         <div class="card card-gap">
           <div class="card-head"><div class="card-title">Alternative: Foto / Datei hochladen</div></div>
           <label class="file-btn" for="scanInput">
-            <span>Foto auswählen oder Kamera-App öffnen</span>
-            <small id="scanFname">Automatische Dokumentenerkennung, Schatten-Entfernung &amp; Zuschnitt</small>
+            <span>Foto / Dokument aus Mediathek wählen</span>
+            <small id="scanFname">Wird automatisch zugeschnitten, begradigt &amp; als sauberer Scan aufbereitet</small>
           </label>
-          <input id="scanInput" type="file" accept="image/*,.pdf" capture="environment" multiple>
+          <input id="scanInput" type="file" accept="image/*,.pdf" multiple>
           <div class="opts">
             <label><input type="checkbox" id="scanCrop" checked> <span>Dokument automatisch erkennen &amp; zuschneiden</span></label>
             <label><input type="checkbox" id="scanEnhance" checked> <span>Schatten entfernen &amp; Kontrast schärfen</span></label>
@@ -967,11 +967,24 @@ async function updateScanPreview() {
   const d = await (await fetch("/scan/process", { method: "POST", body: buildScanForm("preview") })).json();
   if (d.ok) { document.getElementById("scanPrevImg").src = "data:image/png;base64," + d.preview; document.getElementById("scanPageCount").textContent = d.pages + " Seite(n)"; document.getElementById("scanPrevCard").style.display = "block"; }
 }
-document.getElementById("scanInput").onchange = (e) => {
-  scanFiles = Array.from(e.target.files || []);
-  document.getElementById("scanFname").textContent = scanFiles.length ? (scanFiles.length + " Seite(n) gewählt") : "Automatische Dokumentenerkennung";
-  document.getElementById("scanPrintBtn").disabled = !scanFiles.length; document.getElementById("scanDlBtn").disabled = !scanFiles.length;
-  if (scanFiles.length) updateScanPreview();
+document.getElementById("scanInput").onchange = async (e) => {
+  const files = Array.from(e.target.files || []);
+  const imgs = files.filter(f => f.type && f.type.startsWith("image/"));
+  const pdfs = files.filter(f => !f.type || !f.type.startsWith("image/"));
+  if (imgs.length && window.PrintHubScanner && window.PrintHubScanner.processUploadedImages) {
+    document.getElementById("scanFname").textContent = imgs.length + " Bild(er) als Scan aufbereitet";
+    await window.PrintHubScanner.processUploadedImages(imgs);
+  }
+  scanFiles = pdfs;
+  document.getElementById("scanPrintBtn").disabled = !scanFiles.length;
+  document.getElementById("scanDlBtn").disabled = !scanFiles.length;
+  if (scanFiles.length) {
+    document.getElementById("scanFname").textContent = scanFiles.length + " PDF(s) gewählt";
+    updateScanPreview();
+  } else if (!imgs.length) {
+    document.getElementById("scanFname").textContent = "Wird automatisch zugeschnitten, begradigt & als sauberer Scan aufbereitet";
+    document.getElementById("scanPrevCard").style.display = "none";
+  }
 };
 ["scanCrop","scanEnhance","scanBw"].forEach(id => document.getElementById(id).onchange = updateScanPreview);
 document.getElementById("scanDlBtn").onclick = async () => {

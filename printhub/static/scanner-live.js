@@ -589,9 +589,75 @@
     window.addEventListener("mouseup", up); window.addEventListener("touchend", up);
   }
 
+  async function fileToCanvas(file) {
+    try {
+      if (typeof createImageBitmap === "function") {
+        const bmp = await createImageBitmap(file, { imageOrientation: "from-image" });
+        const c = document.createElement("canvas");
+        c.width = bmp.width;
+        c.height = bmp.height;
+        c.getContext("2d").drawImage(bmp, 0, 0);
+        bmp.close?.();
+        return c;
+      }
+    } catch (_e) { /* fallback to Image */ }
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        const c = document.createElement("canvas");
+        c.width = img.naturalWidth || img.width;
+        c.height = img.naturalHeight || img.height;
+        c.getContext("2d").drawImage(img, 0, 0);
+        URL.revokeObjectURL(url);
+        resolve(c);
+      };
+      img.onerror = (err) => { URL.revokeObjectURL(url); reject(err); };
+      img.src = url;
+    });
+  }
+
+  function detectCornersOnCanvas(rawCanvas) {
+    const rw = rawCanvas.width, rh = rawCanvas.height;
+    const ah = Math.max(120, Math.round((AN_W * rh) / rw));
+    const an = document.createElement("canvas");
+    an.width = AN_W;
+    an.height = ah;
+    const actx = an.getContext("2d", { willReadFrequently: true });
+    actx.drawImage(rawCanvas, 0, 0, AN_W, ah);
+    const { corners } = detectDocument(actx.getImageData(0, 0, AN_W, ah), AN_W, ah);
+    return corners || [{ x: 0.04, y: 0.04 }, { x: 0.96, y: 0.04 }, { x: 0.96, y: 0.96 }, { x: 0.04, y: 0.96 }];
+  }
+
+  async function processUploadedImages(files) {
+    const imgFiles = Array.from(files || []).filter((f) => f && f.type && f.type.startsWith("image/"));
+    if (!imgFiles.length) return false;
+    stopCamera();
+    for (let i = 0; i < imgFiles.length - 1; i++) {
+      const raw = await fileToCanvas(imgFiles[i]);
+      const corners = detectCornersOnCanvas(raw);
+      const warped = warpPerspective(raw, corners, scanMode, 0);
+      const dataUrl = warped.toDataURL("image/jpeg", 0.92);
+      const blob = await new Promise((res) => warped.toBlob(res, "image/jpeg", 0.92));
+      scannedPages.push({ dataUrl, blob });
+    }
+    const lastRaw = await fileToCanvas(imgFiles[imgFiles.length - 1]);
+    capturedRawCanvas = lastRaw;
+    editCorners = detectCornersOnCanvas(lastRaw);
+    scanRot = 0;
+    editMode = false;
+    renderPagesStrip();
+    $("liveCamWrap").style.display = "none";
+    $("liveReviewWrap").style.display = "block";
+    renderPreview();
+    $("liveReviewWrap").scrollIntoView({ behavior: "smooth", block: "nearest" });
+    return true;
+  }
+
   window.PrintHubScanner = {
     start: startCamera,
     stop: stopCamera,
+    processUploadedImages,
     init() {
       initCornerDrag();
       $("liveAutoChk")?.addEventListener("change", (e) => { autoCapture = e.target.checked; stableCount = 0; });
