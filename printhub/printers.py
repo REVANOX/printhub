@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import ssl
@@ -23,7 +24,7 @@ def normalize_and_validate_uri(raw: str) -> str:
             return ""
         return f"ipp://{raw}:631/ipp/print"
     parsed = urlparse(raw)
-    if parsed.scheme not in ("ipp", "ipps"):
+    if parsed.scheme not in ("ipp", "ipps", "fichero"):
         return ""
     if not parsed.hostname or not HOST_RE.fullmatch(parsed.hostname):
         return ""
@@ -81,6 +82,8 @@ def _cache_ipp_icon(printer_id: str, printer_uri: str, raw_icons: str) -> str:
 def register_cups_printer(printer_id: str, uri: str):
     if not PRINTER_ID_RE.fullmatch(printer_id) or not normalize_and_validate_uri(uri):
         return
+    if uri.startswith("fichero://"):
+        return
     q = cups_queue_name(printer_id)
     try:
         subprocess.run(["lpadmin", "-p", q, "-E", "-v", uri, "-m", "everywhere"], capture_output=True, timeout=10)
@@ -117,6 +120,48 @@ def query_printer_status(printer: dict):
             "ok": False, "online": False, "state": "none", "label": "No printer",
             "inks": [], "paper": "unknown", "model": "", "image": "/static/img/printer-ready.png",
         }
+    pid = printer.get("id", "")
+    uri = printer.get("uri", "")
+    if uri.startswith("fichero://"):
+        parsed = urlparse(uri)
+        port = parsed.port or 8096
+        base = f"http://{parsed.hostname}:{port}"
+        try:
+            with urllib.request.urlopen(f"{base}/status", timeout=8) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            online = bool(data.get("online"))
+            bat = data.get("battery")
+            inks_ble = []
+            if isinstance(bat, int) and 0 <= bat <= 100:
+                color = "#22c55e" if bat >= 40 else ("#f59e0b" if bat >= 20 else "#ef4444")
+                inks_ble.append({"name": "Akku", "color": color, "level": bat})
+            return {
+                "id": pid,
+                "name": printer.get("name"),
+                "model": clean_text(data.get("model") or "FICHERO_6181", 60),
+                "type": "thermal",
+                "image": resolve_printer_image(printer.get("name", ""), "FICHERO_6181", "thermal"),
+                "ok": online,
+                "online": online,
+                "state": "idle" if online else "offline",
+                "label": printer.get("name"),
+                "inks": inks_ble,
+                "paper": data.get("paper", "ok"),
+            }
+        except Exception:
+            return {
+                "id": pid,
+                "name": printer.get("name"),
+                "model": "FICHERO_6181",
+                "type": "thermal",
+                "image": resolve_printer_image(printer.get("name", ""), "FICHERO_6181", "thermal"),
+                "ok": False,
+                "online": False,
+                "state": "offline",
+                "label": printer.get("name"),
+                "inks": [],
+                "paper": "unknown",
+            }
     ok = False
     state = "offline"
     label = printer["name"]
@@ -125,7 +170,7 @@ def query_printer_status(printer: dict):
     paper = "ok"
     raw_icons = ""
     try:
-        res = subprocess.run(["ipptool", "-tv", printer["uri"], "get-printer-attributes.test"], capture_output=True, text=True, timeout=4)
+        res = subprocess.run(["ipptool", "-tv", uri, "get-printer-attributes.test"], capture_output=True, text=True, timeout=4)
         txt = res.stdout
         if "printer-state (enum) = idle" in txt:
             ok, state = True, "idle"
@@ -163,8 +208,7 @@ def query_printer_status(printer: dict):
         pass
 
     ptype = printer.get("type", "standard")
-    pid = printer.get("id", "")
-    ipp_icon_url = _cache_ipp_icon(pid, printer.get("uri", ""), raw_icons)
+    ipp_icon_url = _cache_ipp_icon(pid, uri, raw_icons)
     img_url = ipp_icon_url or resolve_printer_image(printer.get("name", ""), model, ptype)
     return {
         "id": pid,

@@ -1,7 +1,10 @@
+import json
 import os
 import re
 import subprocess
 import tempfile
+import urllib.request
+from urllib.parse import urlparse
 
 from printhub.config import PAGE_RANGE_RE
 from printhub.printers import cups_queue_name, register_cups_printer
@@ -25,7 +28,26 @@ def send_to_lp(
 ):
     if not printer:
         return False, "No printer configured"
-    register_cups_printer(printer["id"], printer["uri"])
+    uri = printer.get("uri", "")
+    if uri.startswith("fichero://"):
+        parsed = urlparse(uri)
+        port = parsed.port or 8096
+        url = f"http://{parsed.hostname}:{port}/print?copies={max(1, min(10, copies))}&bw={1 if bw else 0}"
+        try:
+            req = urllib.request.Request(
+                url,
+                data=pdf_bytes,
+                headers={"Content-Type": "application/pdf", "User-Agent": "PrintHub/1.1"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+            if body.get("ok"):
+                return True, f"BLE printed {body.get('pages', 1)} page(s)"
+            return False, body.get("error") or "BLE bridge error"
+        except Exception as exc:
+            return False, f"BLE bridge error: {exc}"
+    register_cups_printer(printer["id"], uri)
     q = cups_queue_name(printer["id"])
     with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
         tmp.write(pdf_bytes)
