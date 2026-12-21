@@ -362,3 +362,25 @@ def test_scanner_stats_and_ha_status(client):
         assert ha["ok"] is True
         assert ha["online_printers"] == 1
         assert ha["stats"]["labels_saved"] == 1
+
+
+def test_api_info_and_paperless_scan_crop(client):
+    info = client.get("/api/info").get_json()
+    assert info["ok"] is True
+    assert info["version"] == "v1.0.0"
+
+    # Simulate a dark wooden desk with a bright white paper sheet in the middle
+    img = Image.new("RGB", (300, 300), (80, 50, 30))
+    for x in range(60, 240):
+        for y in range(40, 260):
+            img.putpixel((x, y), (235, 235, 235))
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG")
+
+    res = client.post(
+        "/scan/process",
+        data={"file_0": (io.BytesIO(buf.getvalue()), "desk_scan.jpg"), "action": "preview"},
+        content_type="multipart/form-data",
+    )
+    assert res.status_code == 200
+    assert res.get_json()["pages"] == 1

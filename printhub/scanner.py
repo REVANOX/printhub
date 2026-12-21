@@ -7,30 +7,58 @@ from PIL import Image, ImageChops, ImageEnhance, ImageFilter, ImageOps
 from printhub.pdf_engine import validate_upload
 
 
-def _auto_crop_document(img: Image.Image) -> Image.Image:
-    gray = img.convert("L").filter(ImageFilter.GaussianBlur(radius=3))
-    w, h = gray.size
-    border_samples = []
-    for x in range(0, w, max(1, w // 20)):
-        border_samples.append(gray.getpixel((x, 2)))
-        border_samples.append(gray.getpixel((x, h - 3)))
-    bg_val = sum(border_samples) // max(1, len(border_samples))
-    bg = Image.new("L", (w, h), bg_val)
-    diff = ImageChops.difference(gray, bg).point(lambda p: 255 if p > 28 else 0)
-    bbox = diff.getbbox()
+def _detect_paper_bbox(img: Image.Image) -> tuple[int, int, int, int] | None:
+    """Locate a bright, low-saturation document sheet against a darker/colored surface."""
+    small = img.copy()
+    small.thumbnail((400, 400))
+    sw, sh = small.size
+    hsv = small.convert("HSV")
+    _, s_band, v_band = hsv.split()
+
+    # Paper is bright (V > 135) and neutral/low saturation (S < 65)
+    v_px = v_band.getdata()
+    s_px = s_band.getdata()
+    mask_data = [255 if (v > 135 and s < 65) else 0 for v, s in zip(v_px, s_px)]
+    mask = Image.new("L", (sw, sh))
+    mask.putdata(mask_data)
+    mask = mask.filter(ImageFilter.MedianFilter(size=5))
+    bbox = mask.getbbox()
     if not bbox:
-        return img
-    bw = bbox[2] - bbox[0]
-    bh = bbox[3] - bbox[1]
-    if bw < w * 0.25 or bh < h * 0.25:
-        return img
-    pad = max(8, int(min(w, h) * 0.015))
-    return img.crop((
-        max(0, bbox[0] - pad),
-        max(0, bbox[1] - pad),
-        min(w, bbox[2] + pad),
-        min(h, bbox[3] + pad),
-    ))
+        return None
+    bw, bh = bbox[2] - bbox[0], bbox[3] - bbox[1]
+    if bw < sw * 0.25 or bh < sh * 0.25 or (bw > sw * 0.96 and bh > sh * 0.96):
+        return None
+
+    sx = img.width / sw
+    sy = img.height / sh
+    pad_x = int(img.width * 0.01)
+    pad_y = int(img.height * 0.01)
+    return (
+        max(0, int(bbox[0] * sx) - pad_x),
+        max(0, int(bbox[1] * sy) - pad_y),
+        min(img.width, int(bbox[2] * sx) + pad_x),
+        min(img.height, int(bbox[3] * sy) + pad_y),
+    )
+
+
+def _flatten_illumination(gray: Image.Image) -> Image.Image:
+    """Remove uneven smartphone shadows by dividing by a blurred background estimate."""
+    radius = max(15, min(60, min(gray.size) // 25))
+    bg = gray.filter(ImageFilter.GaussianBlur(radius=radius))
+    g_bytes = gray.tobytes()
+    b_bytes = bg.tobytes()
+    out = bytearray(len(g_bytes))
+    for i, (gv, bv) in enumerate(zip(g_bytes, b_bytes)):
+        denom = bv if bv > 24 else 24
+        val = (gv * 245) // denom
+        if val > 225:
+            val = 255
+        elif val < 45:
+            val = 0
+        else:
+            val = min(255, int((val - 45) * 255 / 180))
+        out[i] = val
+    return Image.frombytes("L", gray.size, bytes(out))
 
 
 def process_scan_pages(pages_data: list[dict], bw: bool = True, enhance: bool = True, autocrop: bool = True) -> tuple[bytes, str, int]:
@@ -57,14 +85,23 @@ def process_scan_pages(pages_data: list[dict], bw: bool = True, enhance: bool = 
             img = img.rotate(-int(rot), expand=True)
 
         if autocrop:
-            img = _auto_crop_document(img)
+            bbox = _detect_paper_bbox(img)
+            if bbox:
+                img = img.crop(bbox)
 
-        if enhance:
-            img = ImageOps.autocontrast(img, cutoff=1)
-            img = ImageEnhance.Sharpness(img).enhance(1.35)
+        # Limit max working dimension for fast, clean PDF output
+        if max(img.size) > 2400:
+            img.thumbnail((2400, 2400), Image.Resampling.LANCZOS)
 
         if bw:
-            img = img.convert("L").convert("RGB")
+            gray = img.convert("L")
+            if enhance:
+                gray = _flatten_illumination(gray)
+                gray = ImageEnhance.Sharpness(gray).enhance(1.3)
+            img = gray.convert("RGB")
+        elif enhance:
+            img = ImageOps.autocontrast(img, cutoff=1)
+            img = ImageEnhance.Sharpness(img).enhance(1.3)
 
         processed_imgs.append(img)
 

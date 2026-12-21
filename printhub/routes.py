@@ -125,6 +125,17 @@ def health():
     return jsonify(ok=True)
 
 
+@bp.route("/api/info")
+def api_info():
+    import socket
+    return jsonify(
+        ok=True,
+        version="v1.0.0",
+        hostname=socket.gethostname(),
+        auth_enabled=is_auth_enabled(),
+    )
+
+
 @bp.route("/formats", methods=["GET"])
 def api_formats():
     return jsonify(ok=True, formats=LAYOUTS)
