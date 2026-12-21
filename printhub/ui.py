@@ -39,7 +39,7 @@ HTML = """<!doctype html>
     <div class="sb-foot">
       <div class="sb-pill" id="sbSysPill"><span class="sb-dot"></span><span id="sbSysText">Alle Systeme online</span></div>
       <div class="sb-meta">
-        <div id="sbVersion">v1.0.0</div>
+        <div id="sbVersion">v1.1.0</div>
         <div>© 2026 REVANOX</div>
       </div>
     </div>
@@ -1163,7 +1163,7 @@ async function loadInfo() {
   try {
     const d = await (await fetch("/api/info")).json();
     document.getElementById("hostIpText").textContent = window.location.hostname || d.hostname || "localhost";
-    document.getElementById("sbVersion").textContent = d.version || "v1.0.0";
+    document.getElementById("sbVersion").textContent = d.version || "v1.1.0";
     document.getElementById("aboutInfo").textContent = `Version: ${d.version} · Host: ${d.hostname} · Login-Schutz: ${d.auth_enabled ? "Aktiv" : "Deaktiviert"}`;
     document.getElementById("authBox").innerHTML = d.auth_enabled
       ? 'Login-Schutz ist <b>aktiv</b>. <form method="post" action="/auth/logout" style="display:inline;"><input type="hidden" name="_csrf" value="' + (document.querySelector('meta[name="csrf-token"]')?.content || '') + '"><button class="mini-btn" type="submit">Abmelden</button></form>'

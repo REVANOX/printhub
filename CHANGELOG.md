@@ -1,5 +1,21 @@
 # Changelog
 
+## v1.1.0 (2026-12-21)
+
+### Added
+- **Smart Document Scanner (`printhub/static/scanner-live.js`):** Live browser camera scanner with rear-camera selection (`facingMode: environment`), continuous autofocus wait, 2D Laplacian focus gate, Otsu + Morphological Closing document detection, 4-edge boundary contrast guard (`hasBoundaryContrast`), and outward safety margin to prevent clipped headers.
+- **Scanner Post-Processing & Modes:** Bilinear perspective warp, 2D Integral-Image adaptive thresholding (`Schwarz-Weiß Dokument`), `Magic Color` (CamScanner-style white background + vivid logos), and flattened `Graustufen`.
+- **Manual Crop & Touch Handles:** PDF-crop-style darkened outer mask, 4 draggable corner handles, 4 draggable edge-midpoint bars, and a live magnifier loupe while dragging corners.
+- **Photo Upload Scanner Pipeline:** Uploaded images are automatically routed through the same smart scanner pipeline (with EXIF orientation support) and open directly in the interactive review UI; removed `capture="environment"` from `#scanInput` for full photo-library access.
+- **Real IPP Printer Icons (`/printers/<pid>/icon`):** Automatically extracts and caches `printer-icons` PNGs directly from connected IPP/AirPrint printers with SSRF host validation, falling back to expanded model-based printer images.
+- **Redesigned Dashboard UI:** New sidebar dashboard layout (Light/Dark theme), visual KPI cards, printer overview cards, stats charts, and SVG icons.
+- **Settings, Token & Home Assistant Sync:** Full Settings view with UI API token management, rate limiting, backup/export, and 1-click Home Assistant sync.
+
+### Fixed
+- **iOS Safari Camera Preview:** Switched portrait camera constraints to native 3:4 (`1080×1440`) inside a full-width `aspect-ratio: 3/4` container with `autoplay playsinline webkit-playsinline muted` and `object-fit: cover` overlay mapping to remove black bars and excessive zoom.
+- **Home Assistant YAML Snippet:** Fixed Jinja2 `UndefinedError` for `value_json` on `GET /`.
+- **Stats Tab:** Replaced raw JSON dump with visual KPI cards, charts, and printer breakdown.
+
 ## v1.0.0 (2026-12-21)
 
 ### Added

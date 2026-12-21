@@ -144,7 +144,7 @@ def api_info():
     import socket
     return jsonify(
         ok=True,
-        version="v1.0.0",
+        version="v1.1.0",
         hostname=socket.gethostname(),
         auth_enabled=is_auth_enabled(),
     )
@@ -711,7 +711,7 @@ def api_revoke_token():
 @bp.route("/api/backup/export", methods=["GET"])
 def api_backup_export():
     backup = {
-        "version": "1.0.0",
+        "version": "1.1.0",
         "printers": load_printers(),
         "profiles": [p for p in load_profiles() if not p.get("builtin")],
         "state": load_state(),

@@ -371,7 +371,7 @@ def test_scanner_stats_and_ha_status(client):
 def test_api_info_and_paperless_scan_crop(client):
     info = client.get("/api/info").get_json()
     assert info["ok"] is True
-    assert info["version"] == "v1.0.0"
+    assert info["version"] == "v1.1.0"
 
     # Simulate a dark wooden desk with a bright white paper sheet in the middle
     img = Image.new("RGB", (300, 300), (80, 50, 30))
