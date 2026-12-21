@@ -544,9 +544,25 @@ HTML = """<!doctype html>
 
       <!-- 8. STATS -->
       <section class="view" id="view-stats">
+        <div class="kpi-grid">
+          <div class="kpi blue"><div class="kpi-icon">🏷️</div><div><div class="kpi-val" id="stLabels">0</div><div class="kpi-lbl">Etiketten gedruckt</div></div></div>
+          <div class="kpi green"><div class="kpi-icon">📄</div><div><div class="kpi-val" id="stSheets">0</div><div class="kpi-lbl">A4-Bögen genutzt</div></div></div>
+          <div class="kpi purple"><div class="kpi-icon">♻️</div><div><div class="kpi-val" id="stSaved">0</div><div class="kpi-lbl">Blätter gespart</div></div></div>
+          <div class="kpi amber"><div class="kpi-icon">✅</div><div><div class="kpi-val" id="stRate">—</div><div class="kpi-lbl">Erfolgsrate</div><div class="kpi-sub" id="stJobsSub">0 / 0 Jobs</div></div></div>
+        </div>
+        <div class="dash-grid">
+          <div class="card">
+            <div class="card-head"><div class="card-title">📊 Aufträge pro Monat</div></div>
+            <div class="bars" id="statsMonthBars"></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><div class="card-title">🖨️ Nutzung pro Drucker</div></div>
+            <div id="statsPrinterBox"></div>
+          </div>
+        </div>
         <div class="card">
-          <div class="card-head"><div class="card-title">📊 Detaillierte Statistiken (echte Zähler)</div></div>
-          <div id="statsDetailBox"></div>
+          <div class="card-head"><div class="card-title">📅 Jahresübersicht</div></div>
+          <div id="statsYearBox"></div>
         </div>
       </section>
 
@@ -1246,7 +1262,44 @@ document.getElementById("discoverBtn").onclick = async () => {
 // Stats & HA & Info
 async function loadStatsView() {
   const r = await fetch("/api/stats"); const s = (await r.json()).stats || {};
-  document.getElementById("statsDetailBox").innerHTML = `<pre>${JSON.stringify(s, null, 2)}</pre>`;
+  const comp = s.jobs_completed || 0, fail = s.jobs_failed || 0, tot = comp + fail;
+  document.getElementById("stLabels").textContent = String(s.labels_printed || 0);
+  document.getElementById("stSheets").textContent = String(s.a4_sheets_used || 0);
+  document.getElementById("stSaved").textContent = String(s.labels_saved || 0);
+  document.getElementById("stRate").textContent = tot ? Math.round((comp / tot) * 100) + "%" : "—";
+  document.getElementById("stJobsSub").textContent = comp + " OK · " + fail + " Fehler";
+
+  renderBars("statsMonthBars", s.by_month || {});
+
+  const pb = document.getElementById("statsPrinterBox"); pb.innerHTML = "";
+  const printers = Object.entries(s.by_printer || {});
+  if (!printers.length) {
+    pb.innerHTML = '<div style="color:var(--muted);font-size:13px;">Noch keine Druckaufträge erfasst.</div>';
+  } else {
+    const maxP = Math.max(1, ...printers.map(([, v]) => v));
+    printers.forEach(([name, cnt]) => {
+      const row = document.createElement("div"); row.style.marginBottom = "10px";
+      row.innerHTML = `<div style="display:flex;justify-content:space-between;font-size:13px;font-weight:600;"><span></span><span></span></div><div class="ink-bar" style="height:8px;"><div class="ink-fill" style="background:var(--accent);"></div></div>`;
+      row.querySelectorAll("span")[0].textContent = name;
+      row.querySelectorAll("span")[1].textContent = cnt + " Aufträge";
+      row.querySelector(".ink-fill").style.width = Math.round((cnt / maxP) * 100) + "%";
+      pb.appendChild(row);
+    });
+  }
+
+  const yb = document.getElementById("statsYearBox"); yb.innerHTML = "";
+  const years = Object.entries(s.by_year || {}).sort().reverse();
+  if (!years.length) {
+    yb.innerHTML = '<div style="color:var(--muted);font-size:13px;">Noch keine Jahresdaten erfasst.</div>';
+  } else {
+    years.forEach(([yr, y]) => {
+      const row = document.createElement("div"); row.className = "list-row";
+      row.innerHTML = `<div class="list-meta"><div class="list-title"></div><div class="list-sub"></div></div>`;
+      row.querySelector(".list-title").textContent = yr;
+      row.querySelector(".list-sub").textContent = `${y.jobs || 0} Aufträge · ${y.labels || 0} Etiketten · ${y.sheets || 0} A4-Bögen · ${y.saved || 0} gespart`;
+      yb.appendChild(row);
+    });
+  }
 }
 async function loadHaStatus() {
   const r = await fetch("/api/ha/status"); const d = await r.json();
