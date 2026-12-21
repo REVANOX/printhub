@@ -1,8 +1,6 @@
 services:
   printhub:
-    image: ghcr.io/revanox/printhub:latest
-    # Or use Docker Hub:
-    # image: revanox/printhub:latest
+    image: ghcr.io/<YOUR_USERNAME>/printhub:latest
     # Or build locally:
     # build: .
     container_name: printhub
@@ -11,6 +9,12 @@ services:
       # Optional: pre-configure a default IPP printer (or add via Web UI)
       # PRINTER_NAME: My Network Printer
       # PRINTER_URI: ipp://192.168.1.50:631/ipp/print
+      # Optional security settings (uncomment to enable login & LAN restriction):
+      # PRINTHUB_AUTH_ENABLED: "true"
+      # PRINTHUB_USERNAME: admin
+      # PRINTHUB_PASSWORD: "change-me"
+      # PRINTHUB_API_TOKEN: "optional-bearer-token"
+      # PRINTHUB_ALLOWED_SUBNETS: "192.168.0.0/16,10.0.0.0/8,172.16.0.0/12,127.0.0.0/8"
       TZ: Europe/Berlin
     volumes:
       - ./data:/data

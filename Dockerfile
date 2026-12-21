@@ -7,6 +7,7 @@ RUN apt-get update \
 RUN pip install --no-cache-dir flask gunicorn pymupdf pillow
 
 WORKDIR /app
+COPY printhub /app/printhub
 COPY app.py /app/app.py
 COPY entrypoint.sh /app/entrypoint.sh
 RUN chmod +x /app/entrypoint.sh
