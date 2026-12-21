@@ -384,3 +384,63 @@ def test_api_info_and_paperless_scan_crop(client):
     )
     assert res.status_code == 200
     assert res.get_json()["pages"] == 1
+
+
+def test_ui_settings_api_token_rate_limit_backup_and_ha_connect(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("PRINTHUB_AUTH_ENABLED", raising=False)
+    monkeypatch.delenv("PRINTHUB_PASSWORD", raising=False)
+    monkeypatch.delenv("PRINTHUB_PASSWORD_HASH", raising=False)
+    monkeypatch.delenv("PRINTHUB_API_TOKEN", raising=False)
+    app = create_app()
+    app.config["TESTING"] = True
+    c = app.test_client()
+
+    from printhub.security import _REQ_TIMESTAMPS
+    _REQ_TIMESTAMPS.clear()
+
+    # Set password + enable auth via UI settings
+    res = c.post("/api/settings", json={"username": "revan", "new_password": "my-strong-password", "auth_enabled": True, "rate_limit_rpm": 50})
+    assert res.status_code == 200
+    s = res.get_json()["settings"]
+    assert s["auth_enabled"] is True
+    assert s["password_set"] is True
+    assert "password_hash" not in s
+
+    # Unauthenticated request now blocked
+    assert c.get("/api/settings").status_code == 401
+
+    # Login via /auth/login
+    lp = c.get("/auth/login").get_data(as_text=True)
+    csrf = re.search(r'name="_csrf" value="([^"]+)"', lp).group(1)
+    assert c.post("/auth/login", data={"_csrf": csrf, "username": "revan", "password": "my-strong-password"}).status_code == 302
+
+    # Generate UI API token & authenticate with Bearer
+    tok_res = c.post("/api/settings/token", headers={"X-CSRF-Token": csrf})
+    assert tok_res.status_code == 200
+    raw_tok = tok_res.get_json()["token"]
+    assert raw_tok.startswith("ph_")
+
+    c2 = app.test_client()
+    assert c2.get("/api/settings", headers={"Authorization": f"Bearer {raw_tok}"}).status_code == 200
+
+    # Backup export & import
+    exp = c2.get("/api/backup/export", headers={"Authorization": f"Bearer {raw_tok}"})
+    assert exp.status_code == 200
+    imp = c2.post("/api/backup/import", data=exp.data, content_type="application/json", headers={"Authorization": f"Bearer {raw_tok}"})
+    assert imp.status_code == 200
+
+    # 1-Click HA connect
+    with patch("printhub.routes.push_ha_states", return_value=(True, ["sensor.printhub_active_printer"], "OK")):
+        ha_res = c2.post(
+            "/api/ha/connect",
+            json={"ha_url": "https://ha.example.com", "ha_token": "ha-long-lived-tok", "ha_auto_sync": True},
+            headers={"Authorization": f"Bearer {raw_tok}"},
+        )
+        assert ha_res.status_code == 200
+        assert ha_res.get_json()["settings"]["ha_token_set"] is True
+        assert "ha_token" not in ha_res.get_json()["settings"]
+
+    # Revoke token -> Bearer no longer works
+    assert c.delete("/api/settings/token", headers={"X-CSRF-Token": csrf}).status_code == 200
+    assert c2.get("/api/settings", headers={"Authorization": f"Bearer {raw_tok}"}).status_code == 401

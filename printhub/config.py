@@ -86,4 +86,11 @@ def get_max_content_length() -> int:
 
 
 def get_max_pdf_pages() -> int:
-    return max(1, min(1000, int(os.environ.get("PRINTHUB_MAX_PDF_PAGES", "100"))))
+    env_val = os.environ.get("PRINTHUB_MAX_PDF_PAGES", "").strip()
+    if env_val:
+        return max(1, min(1000, int(env_val)))
+    try:
+        from printhub.settings_store import load_settings
+        return max(1, min(1000, int(load_settings().get("max_pdf_pages", 100))))
+    except Exception:
+        return 100

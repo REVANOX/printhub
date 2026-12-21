@@ -503,10 +503,26 @@ HTML = """<!doctype html>
       <!-- 9. HOME ASSISTANT -->
       <section class="view" id="view-ha">
         <div class="card">
-          <div class="card-head"><div class="card-title">🏡 Home Assistant Status-API (<code>/api/ha/status</code>)</div><button class="mini-btn" id="refreshHaBtn">↻ Testen</button></div>
+          <div class="card-head"><div class="card-title">🔗 Home Assistant per Klick verbinden</div></div>
+          <div class="form-grid" style="margin-top:0;">
+            <div class="field"><label>Home-Assistant-URL</label><input type="text" id="haUrlInput" placeholder="https://ha.bilolab.duckdns.org"></div>
+            <div class="field"><label>Long-Lived Access Token</label><input type="password" id="haTokenInput" placeholder="Token einfügen (leer lassen = gespeicherten behalten)"></div>
+          </div>
+          <div class="opts">
+            <label><input type="checkbox" id="haAutoSync"> <span>Status nach jedem Druckauftrag automatisch an Home Assistant senden</span></label>
+            <label><input type="checkbox" id="haNotifyErr"> <span>Benachrichtigung in Home Assistant bei Druckfehler auslösen</span></label>
+          </div>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:12px;">
+            <button class="btn btn-primary" id="haConnectBtn">🔗 Verbinden & Sensoren anlegen</button>
+            <button class="btn btn-secondary" id="refreshHaBtn">↻ Status-JSON testen</button>
+          </div>
+          <div id="haConnectResult" style="margin-top:10px;font-size:12.5px;color:var(--muted);"></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><div class="card-title">🏡 Live-Status (<code>/api/ha/status</code>) & YAML-Alternative</div></div>
           <pre id="haJsonBox">Lade...</pre>
-          <div class="card-title" style="margin-top:14px;margin-bottom:8px;">configuration.yaml Beispiel</div>
-          <pre>rest:
+          <div class="card-title" style="margin-top:14px;margin-bottom:8px;">configuration.yaml Beispiel (Pull)</div>
+          <pre id="haYamlBox">rest:
   - resource: http://&lt;DEINE-IP&gt;:8095/api/ha/status
     scan_interval: 30
     sensor:
@@ -522,12 +538,72 @@ HTML = """<!doctype html>
       <!-- 10. SETTINGS -->
       <section class="view" id="view-settings">
         <div class="card">
-          <div class="card-head"><div class="card-title">🛠️ Einstellungen</div></div>
+          <div class="card-head"><div class="card-title">🎨 Darstellung & Sprache</div></div>
           <div class="form-grid" style="margin-top:0;">
             <div class="field"><label>Design</label><select id="settingsTheme"><option value="light">Hell (Light)</option><option value="dark">Dunkel (Dark)</option></select></div>
             <div class="field"><label>Sprache</label><select id="settingsLang"><option value="de">Deutsch</option><option value="en">English</option></select></div>
           </div>
-          <div id="authBox" style="margin-top:14px;font-size:13px;color:var(--muted);"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><div class="card-title">🔐 Login & Passwort</div><div id="authBadge" style="font-size:12px;color:var(--muted);"></div></div>
+          <div class="opts" style="margin-top:0;margin-bottom:10px;">
+            <label><input type="checkbox" id="setAuthEnabled"> <span>Login-Schutz für Weboberfläche aktivieren</span></label>
+          </div>
+          <div class="form-grid" style="margin-top:0;">
+            <div class="field"><label>Benutzername</label><input type="text" id="setUsername" value="admin"></div>
+            <div class="field"><label>Session-Dauer (Stunden)</label><input type="number" id="setSessionHours" min="1" max="720" value="24"></div>
+            <div class="field"><label>Aktuelles Passwort (falls Login aktiv)</label><input type="password" id="setCurPw" placeholder="Nur bei Passwort-Änderung"></div>
+            <div class="field"><label>Neues Passwort (mind. 6 Zeichen)</label><input type="password" id="setNewPw" placeholder="Leer lassen = unverändert"></div>
+          </div>
+          <div id="authBox" style="margin-top:10px;font-size:12.5px;color:var(--muted);"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><div class="card-title">🔑 API-Token (Bearer / X-API-Key)</div></div>
+          <div id="tokenStatusText" style="font-size:13px;color:var(--muted);margin-bottom:10px;">Kein UI-Token erstellt.</div>
+          <div id="newTokenBox" style="display:none;padding:10px 12px;border-radius:10px;background:var(--accent-soft);margin-bottom:10px;font-size:12.5px;">
+            <b>Neuer Token (wird nur einmal angezeigt):</b><br>
+            <code id="newTokenVal" style="word-break:break-all;"></code>
+            <button class="mini-btn" id="copyTokenBtn" style="margin-left:8px;">📋 Kopieren</button>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn btn-primary" id="genTokenBtn">🔑 Neuen API-Token generieren</button>
+            <button class="btn btn-secondary" id="revTokenBtn">🚫 Token widerrufen</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><div class="card-title">🛡️ Anfrage-Limits, Netzwerk & Upload-Schutz</div></div>
+          <div class="form-grid" style="margin-top:0;">
+            <div class="field"><label>Anfrage-Limit pro IP (Req/Min, 0 = aus)</label><input type="number" id="setRpm" min="0" max="2000" value="120"></div>
+            <div class="field"><label>Max. Login-Fehlversuche (5 Min)</label><input type="number" id="setLoginMax" min="3" max="50" value="10"></div>
+            <div class="field"><label>Max. PDF-Seitenanzahl</label><input type="number" id="setMaxPages" min="1" max="1000" value="100"></div>
+            <div class="field"><label>Max. Kopien pro Auftrag</label><input type="number" id="setMaxCopies" min="1" max="100" value="20"></div>
+            <div class="field" style="grid-column: span 2;">
+              <label>Erlaubte Subnetze (CIDR, kommagetrennt, leer = alle)</label>
+              <div style="display:flex;gap:8px;">
+                <input type="text" id="setSubnets" placeholder="z. B. 192.168.0.0/16,10.0.0.0/8,127.0.0.0/8">
+                <button class="mini-btn" id="lanPresetBtn" type="button">Nur LAN</button>
+              </div>
+            </div>
+          </div>
+          <div class="opts">
+            <label><input type="checkbox" id="setTrustProxy"> <span>Reverse-Proxy-Header (<code>X-Forwarded-For</code>) vertrauen</span></label>
+          </div>
+          <div style="margin-top:14px;">
+            <button class="btn btn-primary" id="saveSettingsBtn">💾 Einstellungen speichern</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><div class="card-title">💾 Backup & Wartung</div></div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <a class="btn btn-secondary" href="/api/backup/export" style="text-decoration:none;">⬇️ Backup exportieren (JSON)</a>
+            <label class="btn btn-secondary" for="backupImportFile" style="margin:0;">⬆️ Backup importieren</label>
+            <input type="file" id="backupImportFile" accept=".json">
+            <button class="btn btn-secondary" id="cleanupHistBtn">🧹 Verlaufs-PDFs auf 20 kürzen</button>
+          </div>
         </div>
       </section>
 
@@ -1129,6 +1205,120 @@ document.getElementById("refreshQueueBtn").onclick = loadDashboardAndJobs;
 document.getElementById("refreshHistBtn").onclick = loadDashboardAndJobs;
 document.getElementById("histFilterStatus").onchange = loadDashboardAndJobs;
 
+async function loadSettingsUI() {
+  try {
+    const r = await fetch("/api/settings");
+    const d = await r.json();
+    if (!d.ok) return;
+    const s = d.settings || {};
+    document.getElementById("setAuthEnabled").checked = !!s.auth_enabled;
+    document.getElementById("setUsername").value = s.username || "admin";
+    document.getElementById("setSessionHours").value = s.session_hours || 24;
+    document.getElementById("setRpm").value = s.rate_limit_rpm ?? 120;
+    document.getElementById("setLoginMax").value = s.login_max_attempts ?? 10;
+    document.getElementById("setMaxPages").value = s.max_pdf_pages ?? 100;
+    document.getElementById("setMaxCopies").value = s.max_copies ?? 20;
+    document.getElementById("setSubnets").value = s.allowed_subnets || "";
+    document.getElementById("setTrustProxy").checked = !!s.trust_proxy;
+    document.getElementById("tokenStatusText").textContent = s.api_token_set
+      ? ("Aktiver API-Token vorhanden (" + (s.api_token_prefix || "ph_...") + ")")
+      : "Kein UI-API-Token aktiv.";
+    document.getElementById("haUrlInput").value = s.ha_url || "";
+    document.getElementById("haAutoSync").checked = !!s.ha_auto_sync;
+    document.getElementById("haNotifyErr").checked = !!s.ha_notify_errors;
+    if (s.ha_token_set) document.getElementById("haConnectResult").textContent = "ℹ️ Home-Assistant-Token ist gespeichert.";
+  } catch {}
+}
+
+document.getElementById("lanPresetBtn").onclick = () => {
+  document.getElementById("setSubnets").value = "192.168.0.0/16,10.0.0.0/8,172.16.0.0/12,127.0.0.0/8";
+};
+
+document.getElementById("saveSettingsBtn").onclick = async () => {
+  const payload = {
+    auth_enabled: document.getElementById("setAuthEnabled").checked,
+    username: document.getElementById("setUsername").value.trim(),
+    session_hours: parseInt(document.getElementById("setSessionHours").value || "24", 10),
+    current_password: document.getElementById("setCurPw").value,
+    new_password: document.getElementById("setNewPw").value,
+    rate_limit_rpm: parseInt(document.getElementById("setRpm").value || "120", 10),
+    login_max_attempts: parseInt(document.getElementById("setLoginMax").value || "10", 10),
+    max_pdf_pages: parseInt(document.getElementById("setMaxPages").value || "100", 10),
+    max_copies: parseInt(document.getElementById("setMaxCopies").value || "20", 10),
+    allowed_subnets: document.getElementById("setSubnets").value.trim(),
+    trust_proxy: document.getElementById("setTrustProxy").checked,
+  };
+  const r = await fetch("/api/settings", { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify(payload) });
+  const d = await r.json();
+  if (d.ok) {
+    document.getElementById("setCurPw").value = "";
+    document.getElementById("setNewPw").value = "";
+    toast("✅ Einstellungen gespeichert");
+    loadSettingsUI(); loadInfo();
+  } else { toast("❌ " + (d.error || "Fehler"), false); }
+};
+
+document.getElementById("genTokenBtn").onclick = async () => {
+  const r = await fetch("/api/settings/token", { method: "POST" });
+  const d = await r.json();
+  if (d.ok) {
+    document.getElementById("newTokenVal").textContent = d.token;
+    document.getElementById("newTokenBox").style.display = "block";
+    loadSettingsUI(); toast("✅ Neuer API-Token erstellt");
+  }
+};
+document.getElementById("copyTokenBtn").onclick = () => {
+  navigator.clipboard?.writeText(document.getElementById("newTokenVal").textContent);
+  toast("📋 Token kopiert");
+};
+document.getElementById("revTokenBtn").onclick = async () => {
+  await fetch("/api/settings/token", { method: "DELETE" });
+  document.getElementById("newTokenBox").style.display = "none";
+  loadSettingsUI(); toast("🚫 Token widerrufen");
+};
+
+document.getElementById("haConnectBtn").onclick = async () => {
+  const r = await fetch("/api/ha/connect", {
+    method: "POST",
+    headers: {"Content-Type":"application/json"},
+    body: JSON.stringify({
+      ha_url: document.getElementById("haUrlInput").value.trim(),
+      ha_token: document.getElementById("haTokenInput").value.trim(),
+      ha_auto_sync: document.getElementById("haAutoSync").checked,
+      ha_notify_errors: document.getElementById("haNotifyErr").checked,
+    })
+  });
+  const d = await r.json();
+  const resEl = document.getElementById("haConnectResult");
+  if (d.ok) {
+    document.getElementById("haTokenInput").value = "";
+    resEl.textContent = "✅ Verbunden! Übertragene Entitäten: " + (d.pushed || []).join(", ");
+    toast("✅ Home Assistant verbunden!");
+  } else {
+    resEl.textContent = "❌ " + (d.error || "Verbindung fehlgeschlagen");
+    toast("❌ " + (d.error || "Fehler"), false);
+  }
+};
+
+document.getElementById("backupImportFile").onchange = async (e) => {
+  const f = e.target.files[0]; if (!f) return;
+  try {
+    const txt = await f.text();
+    const r = await fetch("/api/backup/import", { method: "POST", headers: {"Content-Type":"application/json"}, body: txt });
+    const d = await r.json();
+    toast(d.ok ? "✅ Backup wiederhergestellt" : ("❌ " + (d.error || "Fehler")), d.ok);
+    loadPrinters(); loadProfiles(); loadState();
+  } catch { toast("❌ Ungültige Backup-Datei", false); }
+  e.target.value = "";
+};
+
+document.getElementById("cleanupHistBtn").onclick = async () => {
+  const r = await fetch("/api/history/cleanup", { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({keep: 20}) });
+  const d = await r.json();
+  toast(d.ok ? ("🧹 Bereinigt (" + d.removed_files + " PDFs entfernt)") : "Fehler", d.ok);
+  loadDashboardAndJobs();
+};
+
 async function loadInfo() {
   try {
     const d = await (await fetch("/api/info")).json();
@@ -1137,11 +1327,12 @@ async function loadInfo() {
     document.getElementById("aboutInfo").textContent = `Version: ${d.version} · Host: ${d.hostname} · Login-Schutz: ${d.auth_enabled ? "Aktiv" : "Deaktiviert"}`;
     document.getElementById("authBox").innerHTML = d.auth_enabled
       ? 'Login-Schutz ist <b>aktiv</b>. <form method="post" action="/auth/logout" style="display:inline;"><input type="hidden" name="_csrf" value="' + (document.querySelector('meta[name="csrf-token"]')?.content || '') + '"><button class="mini-btn" type="submit">Abmelden</button></form>'
-      : 'Login-Schutz ist deaktiviert (aktivierbar über <code>PRINTHUB_AUTH_ENABLED=true</code> in <code>compose.yml</code>).';
+      : 'Login-Schutz ist aktuell deaktiviert.';
   } catch {}
 }
 
 loadInfo();
+loadSettingsUI();
 loadProfiles();
 loadState();
 loadPrinters();

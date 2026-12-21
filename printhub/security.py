@@ -5,15 +5,16 @@ import re
 import secrets
 import time
 from collections import defaultdict
-from functools import wraps
+from datetime import timedelta
 from flask import jsonify, redirect, request, session, url_for
-from werkzeug.security import check_password_hash, generate_password_hash
+from werkzeug.security import check_password_hash
 
 from printhub.config import get_data_dir
+from printhub.settings_store import hash_api_token, load_settings
 
 _LOGIN_ATTEMPTS: dict[str, list[float]] = defaultdict(list)
+_REQ_TIMESTAMPS: dict[str, list[float]] = defaultdict(list)
 _RATE_WINDOW_SEC = 300
-_RATE_MAX_ATTEMPTS = 10
 
 _PUBLIC_PATHS = {
     "/health",
@@ -60,14 +61,15 @@ def is_auth_enabled() -> bool:
         return True
     if flag in ("0", "false", "no", "off"):
         return False
-    return bool(
-        os.environ.get("PRINTHUB_PASSWORD", "").strip()
-        or os.environ.get("PRINTHUB_PASSWORD_HASH", "").strip()
-    )
+    if os.environ.get("PRINTHUB_PASSWORD", "").strip() or os.environ.get("PRINTHUB_PASSWORD_HASH", "").strip():
+        return True
+    s = load_settings()
+    return bool(s.get("auth_enabled")) and bool(s.get("password_hash"))
 
 
 def verify_credentials(username: str, password: str) -> bool:
-    expected_user = os.environ.get("PRINTHUB_USERNAME", "admin").strip() or "admin"
+    s = load_settings()
+    expected_user = os.environ.get("PRINTHUB_USERNAME", "").strip() or s.get("username", "admin") or "admin"
     if not hmac.compare_digest(username.strip(), expected_user):
         return False
     pw_hash = os.environ.get("PRINTHUB_PASSWORD_HASH", "").strip()
@@ -76,28 +78,26 @@ def verify_credentials(username: str, password: str) -> bool:
     pw_plain = os.environ.get("PRINTHUB_PASSWORD", "")
     if pw_plain:
         return hmac.compare_digest(password, pw_plain)
+    ui_hash = s.get("password_hash", "")
+    if ui_hash:
+        return check_password_hash(ui_hash, password)
     return False
 
 
-def generate_password_hash_value(password: str) -> str:
-    return generate_password_hash(password)
-
-
-def get_api_token() -> str:
-    return os.environ.get("PRINTHUB_API_TOKEN", "").strip()
-
-
 def has_valid_api_token() -> bool:
-    expected = get_api_token()
-    if not expected:
-        return False
     auth = request.headers.get("Authorization", "")
-    if auth.lower().startswith("bearer "):
-        candidate = auth[7:].strip()
-        if hmac.compare_digest(candidate, expected):
-            return True
-    header_key = request.headers.get("X-API-Key", "").strip()
-    return bool(header_key and hmac.compare_digest(header_key, expected))
+    candidate = auth[7:].strip() if auth.lower().startswith("bearer ") else request.headers.get("X-API-Key", "").strip()
+    if not candidate:
+        return False
+
+    env_tok = os.environ.get("PRINTHUB_API_TOKEN", "").strip()
+    if env_tok and hmac.compare_digest(candidate, env_tok):
+        return True
+
+    ui_hash = load_settings().get("api_token_hash", "")
+    if ui_hash and hmac.compare_digest(hash_api_token(candidate), ui_hash):
+        return True
+    return False
 
 
 def get_csrf_token() -> str:
@@ -117,7 +117,8 @@ def verify_csrf_token() -> bool:
 
 
 def get_client_ip() -> str:
-    if os.environ.get("PRINTHUB_TRUST_PROXY", "").strip().lower() in ("1", "true", "yes"):
+    trust_env = os.environ.get("PRINTHUB_TRUST_PROXY", "").strip().lower() in ("1", "true", "yes")
+    if trust_env or load_settings().get("trust_proxy"):
         xff = request.headers.get("X-Forwarded-For", "")
         if xff:
             return xff.split(",")[0].strip()
@@ -128,7 +129,7 @@ def get_client_ip() -> str:
 
 
 def is_ip_allowed(ip_str: str) -> bool:
-    raw = os.environ.get("PRINTHUB_ALLOWED_SUBNETS", "").strip()
+    raw = os.environ.get("PRINTHUB_ALLOWED_SUBNETS", "").strip() or str(load_settings().get("allowed_subnets", "")).strip()
     if not raw:
         return True
     try:
@@ -149,9 +150,10 @@ def is_ip_allowed(ip_str: str) -> bool:
 
 def is_rate_limited(ip_str: str) -> bool:
     now = time.monotonic()
+    max_att = max(3, min(50, int(load_settings().get("login_max_attempts", 10))))
     recent = [t for t in _LOGIN_ATTEMPTS[ip_str] if now - t < _RATE_WINDOW_SEC]
     _LOGIN_ATTEMPTS[ip_str] = recent
-    return len(recent) >= _RATE_MAX_ATTEMPTS
+    return len(recent) >= max_att
 
 
 def record_failed_login(ip_str: str) -> None:
@@ -162,12 +164,31 @@ def clear_login_attempts(ip_str: str) -> None:
     _LOGIN_ATTEMPTS.pop(ip_str, None)
 
 
+def is_request_rate_limited(ip_str: str) -> bool:
+    rpm = int(load_settings().get("rate_limit_rpm", 120) or 0)
+    if rpm <= 0:
+        return False
+    now = time.monotonic()
+    recent = [t for t in _REQ_TIMESTAMPS[ip_str] if now - t < 60.0]
+    recent.append(now)
+    _REQ_TIMESTAMPS[ip_str] = recent
+    return len(recent) > rpm
+
+
+def get_session_lifetime() -> timedelta:
+    hours = max(1, min(720, int(load_settings().get("session_hours", 24) or 24)))
+    return timedelta(hours=hours)
+
+
 def enforce_security():
     ip_str = get_client_ip()
     if not is_ip_allowed(ip_str):
         return jsonify(ok=False, error="Access restricted to allowed network"), 403
 
     path = request.path
+    if path != "/health" and is_request_rate_limited(ip_str):
+        return jsonify(ok=False, error="Rate limit exceeded. Please slow down."), 429
+
     if path in _PUBLIC_PATHS:
         if path == "/auth/login" and request.method == "POST" and not verify_csrf_token():
             return jsonify(ok=False, error="Invalid CSRF token"), 403

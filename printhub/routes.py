@@ -5,6 +5,7 @@ import uuid
 from flask import Blueprint, Response, jsonify, redirect, render_template_string, request, send_file, session, url_for
 
 from printhub.config import JOB_ID_RE, LAYOUTS, PRINTER_ID_RE, PROFILE_ID_RE, resolve_layout
+from printhub.ha_sync import push_ha_states, send_ha_notification, validate_ha_url
 from printhub.jobs import cancel_cups_job, get_cups_active_queue, update_job_status
 from printhub.label_analyzer import analyze_document
 from printhub.pdf_engine import (
@@ -28,10 +29,19 @@ from printhub.security import (
     clear_login_attempts,
     get_client_ip,
     get_csrf_token,
+    get_session_lifetime,
     is_auth_enabled,
     is_rate_limited,
     record_failed_login,
     verify_credentials,
+)
+from printhub.settings_store import (
+    generate_api_token,
+    load_settings,
+    public_settings,
+    revoke_api_token,
+    save_settings,
+    set_ui_password,
 )
 from printhub.stats import load_stats, record_print_stats
 from printhub.storage import (
@@ -45,6 +55,7 @@ from printhub.storage import (
     load_state,
     save_custom_profile,
     save_history_entry,
+    save_history_list,
     save_printers,
     save_state,
     sheet_key,
@@ -67,6 +78,7 @@ def login():
         password = request.form.get("password", "")
         if verify_credentials(username, password):
             clear_login_attempts(ip_str)
+            session.permanent = True
             session["authenticated"] = True
             session["username"] = clean_text(username, 40)
             return redirect(url_for("printhub.index"))
@@ -385,6 +397,7 @@ def print_label():
             title, f"{layout_key}", det, pdf_bytes, bw=bw, printer_id=p["id"],
             printer_name=p["name"], media=media, status="failed", error=msg
         )
+        _after_print_ha_hook(False, title, msg)
         return jsonify(ok=False, error=msg), 500
 
     st = load_state()
@@ -404,6 +417,7 @@ def print_label():
         title, f"{layout_key}", det, pdf_bytes, bw=bw, printer_id=p["id"],
         printer_name=p["name"], media=media, status="completed", cups_job_id=cups_id
     )
+    _after_print_ha_hook(True, title)
     return jsonify(ok=True, message=msg, job_id=job["id"], used_slots=st["sheets"][key])
 
 
@@ -452,12 +466,14 @@ def doc_print():
             fname, f"{media} Doc", det, pdf_bytes, bw=bw, duplex=duplex,
             printer_id=p["id"], printer_name=p["name"], media=media, status="failed", error=msg
         )
+        _after_print_ha_hook(False, fname, msg)
         return jsonify(ok=False, error=msg), 500
     record_print_stats(True, p["name"], sheets_used=copies if media == "A4" else 0)
     job = save_history_entry(
         fname, f"{media} Doc", det, pdf_bytes, bw=bw, duplex=duplex,
         printer_id=p["id"], printer_name=p["name"], media=media, status="completed", cups_job_id=cups_id
     )
+    _after_print_ha_hook(True, fname)
     return jsonify(ok=True, message=msg, job_id=job["id"])
 
 
@@ -530,8 +546,27 @@ def api_stats():
     return jsonify(ok=True, stats=load_stats())
 
 
+def _after_print_ha_hook(ok: bool, title: str, err: str = "") -> None:
+    try:
+        s = load_settings()
+        ha_url = s.get("ha_url", "")
+        ha_tok = s.get("ha_token", "")
+        if not ha_url or not ha_tok:
+            return
+        if s.get("ha_auto_sync"):
+            push_ha_states(ha_url, ha_tok, _build_ha_status())
+        if not ok and s.get("ha_notify_errors"):
+            send_ha_notification(ha_url, ha_tok, "PrintHub Druckfehler", f"{title}: {err}")
+    except Exception:
+        pass
+
+
 @bp.route("/api/ha/status", methods=["GET"])
 def api_ha_status():
+    return jsonify(_build_ha_status())
+
+
+def _build_ha_status() -> dict:
     printers = load_printers().get("printers", [])
     statuses = [query_printer_status(p) for p in printers]
     active = get_active_printer()
@@ -540,17 +575,174 @@ def api_ha_status():
     hist = load_history()
     last_job = hist[0] if hist else None
     online_count = sum(1 for s in statuses if s.get("online"))
-    return jsonify(
-        ok=True,
-        total_printers=len(statuses),
-        online_printers=online_count,
-        offline_printers=len(statuses) - online_count,
-        active_printer=active_status,
-        queue_length=len(queue),
-        last_job=last_job,
-        stats=load_stats(),
-        printers=statuses,
+    return {
+        "ok": True,
+        "total_printers": len(statuses),
+        "online_printers": online_count,
+        "offline_printers": len(statuses) - online_count,
+        "active_printer": active_status,
+        "queue_length": len(queue),
+        "last_job": last_job,
+        "stats": load_stats(),
+        "printers": statuses,
+    }
+
+
+@bp.route("/api/ha/connect", methods=["POST"])
+def api_ha_connect():
+    body = request.get_json(silent=True) or {}
+    s = load_settings()
+    ha_url = validate_ha_url(body.get("ha_url", s.get("ha_url", "")))
+    if not ha_url:
+        return jsonify(ok=False, error="Ungültige Home-Assistant-URL (http:// oder https:// erforderlich)"), 400
+    ha_token = str(body.get("ha_token", "")).strip() or s.get("ha_token", "")
+    if not ha_token:
+        return jsonify(ok=False, error="Home-Assistant Long-Lived Access Token erforderlich"), 400
+
+    s["ha_url"] = ha_url
+    s["ha_token"] = ha_token
+    if "ha_auto_sync" in body:
+        s["ha_auto_sync"] = bool(body["ha_auto_sync"])
+    if "ha_notify_errors" in body:
+        s["ha_notify_errors"] = bool(body["ha_notify_errors"])
+    save_settings(s)
+
+    ok, pushed, msg = push_ha_states(ha_url, ha_token, _build_ha_status())
+    if not ok:
+        return jsonify(ok=False, error=f"Verbindung fehlgeschlagen: {msg}", pushed=pushed), 502
+    return jsonify(ok=True, message="Verbunden & Sensoren aktualisiert", pushed=pushed, settings=public_settings(s))
+
+
+@bp.route("/api/settings", methods=["GET"])
+def api_get_settings():
+    return jsonify(ok=True, settings=public_settings())
+
+
+@bp.route("/api/settings", methods=["POST"])
+def api_update_settings():
+    body = request.get_json(silent=True) or {}
+    s = load_settings()
+
+    if "new_password" in body and body["new_password"]:
+        new_pw = str(body["new_password"])
+        if len(new_pw) < 6:
+            return jsonify(ok=False, error="Passwort muss mindestens 6 Zeichen lang sein"), 400
+        if is_auth_enabled():
+            cur_pw = str(body.get("current_password", ""))
+            if not verify_credentials(s.get("username", "admin"), cur_pw):
+                return jsonify(ok=False, error="Aktuelles Passwort ist falsch"), 403
+        uname = clean_text(body.get("username", s.get("username", "admin")), 40) or "admin"
+        set_ui_password(uname, new_pw)
+        s = load_settings()
+    elif "username" in body and clean_text(body["username"], 40):
+        s["username"] = clean_text(body["username"], 40)
+
+    if "auth_enabled" in body:
+        want_auth = bool(body["auth_enabled"])
+        if want_auth and not s.get("password_hash") and not os.environ.get("PRINTHUB_PASSWORD") and not os.environ.get("PRINTHUB_PASSWORD_HASH"):
+            return jsonify(ok=False, error="Bitte zuerst ein Passwort setzen, bevor Login aktiviert wird"), 400
+        s["auth_enabled"] = want_auth
+
+    int_bounds = {
+        "session_hours": (1, 720),
+        "rate_limit_rpm": (0, 2000),
+        "login_max_attempts": (3, 50),
+        "max_upload_mb": (1, 250),
+        "max_pdf_pages": (1, 1000),
+        "max_copies": (1, 100),
+        "max_history": (10, 1000),
+    }
+    for k, (lo, hi) in int_bounds.items():
+        if k in body:
+            try:
+                s[k] = max(lo, min(hi, int(body[k])))
+            except (TypeError, ValueError):
+                pass
+
+    if "allowed_subnets" in body:
+        s["allowed_subnets"] = clean_text(body["allowed_subnets"], 300)
+    if "trust_proxy" in body:
+        s["trust_proxy"] = bool(body["trust_proxy"])
+    if "default_layout" in body and body["default_layout"] in LAYOUTS:
+        s["default_layout"] = body["default_layout"]
+    if "default_margin_mm" in body:
+        try:
+            s["default_margin_mm"] = max(0.0, min(25.0, float(body["default_margin_mm"])))
+        except (TypeError, ValueError):
+            pass
+    if "default_bw" in body:
+        s["default_bw"] = bool(body["default_bw"])
+    if "ha_auto_sync" in body:
+        s["ha_auto_sync"] = bool(body["ha_auto_sync"])
+    if "ha_notify_errors" in body:
+        s["ha_notify_errors"] = bool(body["ha_notify_errors"])
+
+    saved = save_settings(s)
+    return jsonify(ok=True, settings=public_settings(saved))
+
+
+@bp.route("/api/settings/token", methods=["POST"])
+def api_generate_token():
+    raw_token = generate_api_token()
+    return jsonify(ok=True, token=raw_token, settings=public_settings())
+
+
+@bp.route("/api/settings/token", methods=["DELETE"])
+def api_revoke_token():
+    revoke_api_token()
+    return jsonify(ok=True, settings=public_settings())
+
+
+@bp.route("/api/backup/export", methods=["GET"])
+def api_backup_export():
+    backup = {
+        "version": "1.0.0",
+        "printers": load_printers(),
+        "profiles": [p for p in load_profiles() if not p.get("builtin")],
+        "state": load_state(),
+        "settings": public_settings(),
+    }
+    return Response(
+        json.dumps(backup, ensure_ascii=False, indent=2),
+        mimetype="application/json",
+        headers={"Content-Disposition": "attachment; filename=printhub-backup.json"},
     )
+
+
+@bp.route("/api/backup/import", methods=["POST"])
+def api_backup_import():
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify(ok=False, error="Invalid JSON backup"), 400
+    if isinstance(body.get("printers"), dict) and isinstance(body["printers"].get("printers"), list):
+        save_printers(body["printers"])
+    if isinstance(body.get("profiles"), list):
+        for p in body["profiles"]:
+            if isinstance(p, dict) and p.get("id") and p.get("name"):
+                p["builtin"] = False
+                save_custom_profile(p)
+    if isinstance(body.get("state"), dict) and isinstance(body["state"].get("sheets"), dict):
+        save_state(body["state"])
+    return jsonify(ok=True, message="Backup wiederhergestellt")
+
+
+@bp.route("/api/history/cleanup", methods=["POST"])
+def api_history_cleanup():
+    keep = max(0, min(500, int((request.get_json(silent=True) or {}).get("keep", 20))))
+    hist = load_history()
+    removed = 0
+    for old in hist[keep:]:
+        oid = str(old.get("id", ""))
+        if JOB_ID_RE.fullmatch(oid):
+            p = get_history_pdf_path(oid)
+            if os.path.exists(p):
+                try:
+                    os.remove(p)
+                    removed += 1
+                except OSError:
+                    pass
+    save_history_list(hist[:keep])
+    return jsonify(ok=True, removed_files=removed, remaining=min(len(hist), keep))
 
 
 @bp.route("/jobs", methods=["GET"])
