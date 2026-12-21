@@ -63,10 +63,40 @@
     return lower.concat(upper);
   }
 
+  function rdpSimplify(pts, eps) {
+    if (pts.length <= 4) return pts;
+    let maxD = 0, idx = 0;
+    const a = pts[0], b = pts[pts.length - 1];
+    const dx = b.x - a.x, dy = b.y - a.y;
+    const len = Math.hypot(dx, dy) || 1;
+    for (let i = 1; i < pts.length - 1; i++) {
+      const d = Math.abs(dy * pts[i].x - dx * pts[i].y + b.x * a.y - b.y * a.x) / len;
+      if (d > maxD) { maxD = d; idx = i; }
+    }
+    if (maxD > eps) {
+      const left = rdpSimplify(pts.slice(0, idx + 1), eps);
+      const right = rdpSimplify(pts.slice(idx), eps);
+      return left.slice(0, -1).concat(right);
+    }
+    return [a, b];
+  }
+
   function simplifyToQuad(hull) {
     if (hull.length < 4) return null;
     if (hull.length === 4) return orderCorners(hull);
-    // Pick 4 extreme corners via rotated projections (TL, TR, BR, BL)
+    // Try Ramer-Douglas-Peucker along closed convex hull perimeter
+    let perim = 0;
+    for (let i = 0; i < hull.length; i++) {
+      const j = (i + 1) % hull.length;
+      perim += Math.hypot(hull[j].x - hull[i].x, hull[j].y - hull[i].y);
+    }
+    for (let factor = 0.015; factor <= 0.08; factor += 0.01) {
+      const closed = hull.concat([hull[0]]);
+      const simp = rdpSimplify(closed, perim * factor);
+      const uniq = simp.slice(0, -1);
+      if (uniq.length === 4) return orderCorners(uniq);
+    }
+    // Fallback: 4 extreme corners via rotated projections (TL, TR, BR, BL)
     let tl = hull[0], tr = hull[0], br = hull[0], bl = hull[0];
     for (const p of hull) {
       if (p.x + p.y < tl.x + tl.y) tl = p;
@@ -79,61 +109,131 @@
     return [tl, tr, br, bl];
   }
 
+  function quadAnglesValid(q) {
+    for (let i = 0; i < 4; i++) {
+      const a = q[(i + 3) % 4], b = q[i], c = q[(i + 1) % 4];
+      const v1x = a.x - b.x, v1y = a.y - b.y;
+      const v2x = c.x - b.x, v2y = c.y - b.y;
+      const m1 = Math.hypot(v1x, v1y), m2 = Math.hypot(v2x, v2y);
+      if (m1 < 10 || m2 < 10) return false;
+      const cos = (v1x * v2x + v1y * v2y) / (m1 * m2);
+      if (cos < -0.75 || cos > 0.75) return false; // angle must be ~41°..139°
+    }
+    return true;
+  }
+
+  function otsuThreshold(hist, total) {
+    let sum = 0;
+    for (let i = 0; i < 256; i++) sum += i * hist[i];
+    let sumB = 0, wB = 0, maxVar = 0, thresh = 128;
+    for (let t = 0; t < 256; t++) {
+      wB += hist[t];
+      if (!wB) continue;
+      const wF = total - wB;
+      if (!wF) break;
+      sumB += t * hist[t];
+      const mB = sumB / wB;
+      const mF = (sum - sumB) / wF;
+      const between = wB * wF * (mB - mF) * (mB - mF);
+      if (between > maxVar) { maxVar = between; thresh = t; }
+    }
+    return thresh;
+  }
+
   function detectDocument(imgData, w, h) {
     const d = imgData.data;
-    // Build foreground mask for bright, low-saturation paper (white or cream)
-    // plus compute simple Laplacian sharpness proxy
-    const mask = new Uint8Array(w * h);
-    let sharpSum = 0;
-    let sharpCount = 0;
-    const pts = [];
+    const n = w * h;
+    const gray = new Float32Array(n);
+    const satArr = new Float32Array(n);
+    const hist = new Uint32Array(256);
 
-    for (let y = 2; y < h - 2; y += 2) {
-      for (let x = 2; x < w - 2; x += 2) {
-        const idx = (y * w + x) * 4;
-        const r = d[idx], g = d[idx + 1], b = d[idx + 2];
-        const maxC = Math.max(r, g, b);
-        const minC = Math.min(r, g, b);
-        const sat = maxC > 0 ? (maxC - minC) / maxC : 0;
-        const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+    for (let i = 0; i < n; i++) {
+      const idx = i * 4;
+      const r = d[idx], g = d[idx + 1], b = d[idx + 2];
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      gray[i] = lum;
+      hist[Math.min(255, lum | 0)]++;
+      const maxC = Math.max(r, g, b), minC = Math.min(r, g, b);
+      satArr[i] = maxC > 0 ? (maxC - minC) / maxC : 0;
+    }
 
-        // White or light cream paper: bright & low-to-moderate saturation
-        if (luma > 132 && sat < 0.32) {
-          mask[y * w + x] = 1;
-          pts.push({ x, y });
+    // 3x3 Gaussian blur + 2D Laplacian variance in center 60% for autofocus gate
+    const blur = new Float32Array(n);
+    let lapSum = 0, lapSq = 0, lapCnt = 0;
+    const xStart = (w * 0.2) | 0, xEnd = (w * 0.8) | 0;
+    const yStart = (h * 0.2) | 0, yEnd = (h * 0.8) | 0;
+    for (let y = 1; y < h - 1; y++) {
+      for (let x = 1; x < w - 1; x++) {
+        const i = y * w + x;
+        blur[i] = (
+          gray[i - w - 1] + 2 * gray[i - w] + gray[i - w + 1] +
+          2 * gray[i - 1] + 4 * gray[i] + 2 * gray[i + 1] +
+          gray[i + w - 1] + 2 * gray[i + w] + gray[i + w + 1]
+        ) / 16;
+        if (x >= xStart && x < xEnd && y >= yStart && y < yEnd) {
+          const lap = 4 * gray[i] - gray[i - 1] - gray[i + 1] - gray[i - w] - gray[i + w];
+          lapSum += lap;
+          lapSq += lap * lap;
+          lapCnt++;
         }
+      }
+    }
+    const lapMean = lapCnt ? lapSum / lapCnt : 0;
+    const sharpness = lapCnt ? Math.sqrt(Math.max(0, lapSq / lapCnt - lapMean * lapMean)) : 0;
 
-        const r2 = d[((y * w + (x + 2)) * 4)];
-        const l2 = 0.299 * r2 + 0.587 * d[((y * w + (x + 2)) * 4) + 1] + 0.114 * d[((y * w + (x + 2)) * 4) + 2];
-        sharpSum += Math.abs(luma - l2);
-        sharpCount++;
+    // Sobel edge magnitude + Otsu foreground mask (edges break background-to-paper bridges)
+    const otsu = Math.max(95, Math.min(185, otsuThreshold(hist, n)));
+    const mask = new Uint8Array(n);
+    for (let y = 2; y < h - 2; y++) {
+      for (let x = 2; x < w - 2; x++) {
+        const i = y * w + x;
+        const gx = -blur[i - w - 1] + blur[i - w + 1] - 2 * blur[i - 1] + 2 * blur[i + 1] - blur[i + w - 1] + blur[i + w + 1];
+        const gy = -blur[i - w - 1] - 2 * blur[i - w] - blur[i - w + 1] + blur[i + w - 1] + 2 * blur[i + w] + blur[i + w + 1];
+        const grad = Math.abs(gx) + Math.abs(gy);
+        if (grad < 85 && blur[i] >= otsu && satArr[i] < 0.36) {
+          mask[i] = 1;
+        }
       }
     }
 
-    const sharpness = sharpCount ? sharpSum / sharpCount : 0;
-    if (pts.length < 40) return { corners: null, sharpness };
-
-    // Filter out isolated noise: require at least 2 neighbors in 4px radius
-    const cleanPts = [];
-    for (const p of pts) {
-      let nb = 0;
-      if (p.x >= 4 && mask[p.y * w + (p.x - 2)]) nb++;
-      if (p.x + 2 < w && mask[p.y * w + (p.x + 2)]) nb++;
-      if (p.y >= 4 && mask[(p.y - 2) * w + p.x]) nb++;
-      if (p.y + 2 < h && mask[(p.y + 2) * w + p.x]) nb++;
-      if (nb >= 3) cleanPts.push(p);
+    // Find largest 4-connected component on stride-2 grid (fast & immune to background clutter)
+    const visited = new Uint8Array(n);
+    let bestPts = [];
+    const queue = new Int32Array(n);
+    for (let y = 4; y < h - 4; y += 2) {
+      for (let x = 4; x < w - 4; x += 2) {
+        const start = y * w + x;
+        if (!mask[start] || visited[start]) continue;
+        let head = 0, tail = 0;
+        queue[tail++] = start;
+        visited[start] = 1;
+        const comp = [];
+        while (head < tail) {
+          const cur = queue[head++];
+          const cx = cur % w, cy = (cur / w) | 0;
+          comp.push({ x: cx, y: cy });
+          const nbs = [cur - 2, cur + 2, cur - 2 * w, cur + 2 * w];
+          for (const nb of nbs) {
+            if (nb >= 0 && nb < n && mask[nb] && !visited[nb]) {
+              visited[nb] = 1;
+              queue[tail++] = nb;
+            }
+          }
+        }
+        if (comp.length > bestPts.length) bestPts = comp;
+      }
     }
-    if (cleanPts.length < 30) return { corners: null, sharpness };
 
-    const hull = convexHull(cleanPts);
+    if (bestPts.length < 40) return { corners: null, sharpness };
+
+    const hull = convexHull(bestPts);
     const quad = simplifyToQuad(hull);
-    if (!quad) return { corners: null, sharpness };
+    if (!quad || !quadAnglesValid(quad)) return { corners: null, sharpness };
 
     const area = polyArea(quad);
     const frameArea = w * h;
-    if (area < frameArea * 0.14 || area > frameArea * 0.94) return { corners: null, sharpness };
+    if (area < frameArea * 0.12 || area > frameArea * 0.94) return { corners: null, sharpness };
 
-    // Ensure all 4 corners are inside the frame (not cut off)
     const padX = w * 0.015, padY = h * 0.015;
     for (const c of quad) {
       if (c.x < padX || c.x > w - padX || c.y < padY || c.y > h - padY) {
@@ -141,7 +241,6 @@
       }
     }
 
-    // Normalize to 0..1
     return {
       corners: quad.map((c) => ({ x: c.x / w, y: c.y / h })),
       sharpness,
@@ -267,44 +366,58 @@
       finalCanvas = rc;
     }
 
-    // Apply document enhancement / color mode
+    // Apply document enhancement / color mode via 2D Integral Image (Bradley/Sauvola adaptive threshold)
     if (mode === "gray" || mode === "bw") {
       const fCtx = finalCanvas.getContext("2d");
       const fImg = fCtx.getImageData(0, 0, finalCanvas.width, finalCanvas.height);
       const fd = fImg.data;
-      // Estimate local brightness in 16x16 blocks for fast shadow removal
       const fw = finalCanvas.width, fh = finalCanvas.height;
-      const gw = Math.ceil(fw / 24), gh = Math.ceil(fh / 24);
-      const grid = new Float32Array(gw * gh);
-      const counts = new Uint32Array(gw * gh);
-      for (let y = 0; y < fh; y += 2) {
-        const gy = Math.min(gh - 1, (y / 24) | 0);
-        for (let x = 0; x < fw; x += 2) {
+      const lumArr = new Float32Array(fw * fh);
+      const intImg = new Float64Array((fw + 1) * (fh + 1));
+
+      for (let y = 0; y < fh; y++) {
+        let rowSum = 0;
+        const rowOff = (y + 1) * (fw + 1);
+        const prevOff = y * (fw + 1);
+        for (let x = 0; x < fw; x++) {
           const i = (y * fw + x) * 4;
           const lum = 0.299 * fd[i] + 0.587 * fd[i + 1] + 0.114 * fd[i + 2];
-          const gx = Math.min(gw - 1, (x / 24) | 0);
-          const gi = gy * gw + gx;
-          if (lum > grid[gi]) grid[gi] = lum;
-          counts[gi]++;
+          lumArr[y * fw + x] = lum;
+          rowSum += lum;
+          intImg[rowOff + x + 1] = intImg[prevOff + x + 1] + rowSum;
         }
       }
 
+      const rad = mode === "bw" ? Math.max(15, Math.round(fw * 0.022)) : Math.max(25, Math.round(fw * 0.04));
+      const stride = fw + 1;
       for (let y = 0; y < fh; y++) {
-        const gy = Math.min(gh - 1, (y / 24) | 0);
+        const y0 = Math.max(0, y - rad), y1 = Math.min(fh - 1, y + rad);
         for (let x = 0; x < fw; x++) {
-          const i = (y * fw + x) * 4;
-          let lum = 0.299 * fd[i] + 0.587 * fd[i + 1] + 0.114 * fd[i + 2];
+          const x0 = Math.max(0, x - rad), x1 = Math.min(fw - 1, x + rad);
+          const count = (x1 - x0 + 1) * (y1 - y0 + 1);
+          const sum = intImg[(y1 + 1) * stride + (x1 + 1)]
+            - intImg[y0 * stride + (x1 + 1)]
+            - intImg[(y1 + 1) * stride + x0]
+            + intImg[y0 * stride + x0];
+          const localMean = sum / count;
+          const lum = lumArr[y * fw + x];
+          let outVal;
           if (mode === "bw") {
-            const gx = Math.min(gw - 1, (x / 24) | 0);
-            const localWhite = Math.max(80, grid[gy * gw + gx]);
-            let norm = (lum * 255) / localWhite;
-            if (norm > 210) norm = 255;
-            else if (norm < 105) norm = 0;
-            else norm = Math.round(((norm - 105) * 255) / 105);
-            lum = norm;
+            const ratio = lum / Math.max(30, localMean);
+            if (ratio >= 0.94 || (lum > 185 && ratio >= 0.88)) {
+              outVal = 255;
+            } else if (ratio <= 0.78) {
+              outVal = 0;
+            } else {
+              outVal = Math.round(((ratio - 0.78) / 0.16) * 255);
+            }
+          } else {
+            // Smooth shadow flattening for grayscale
+            const norm = (lum * 235) / Math.max(45, localMean);
+            outVal = Math.max(0, Math.min(255, Math.round(norm)));
           }
-          const v = Math.max(0, Math.min(255, Math.round(lum)));
-          fd[i] = fd[i + 1] = fd[i + 2] = v;
+          const i = (y * fw + x) * 4;
+          fd[i] = fd[i + 1] = fd[i + 2] = outVal;
         }
       }
       fCtx.putImageData(fImg, 0, 0);
@@ -496,24 +609,31 @@
     actx.drawImage(video, 0, 0, AN_W, ah);
     const { corners, sharpness } = detectDocument(actx.getImageData(0, 0, AN_W, ah), AN_W, ah);
 
-    const STABLE_FRAMES = 28;
-    if (corners && sharpness >= 7.5) {
+    const STABLE_FRAMES = 24;
+    if (corners && sharpness >= 14.0) {
       peakSharpness = Math.max(peakSharpness * 0.97, sharpness);
       let moved = 1;
+      let smoothCorners = corners;
       if (lastCorners) {
         moved = Math.max(...corners.map((c, i) => Math.hypot(c.x - lastCorners[i].x, c.y - lastCorners[i].y)));
+        if (moved < 0.08) {
+          smoothCorners = corners.map((c, i) => ({
+            x: lastCorners[i].x * 0.55 + c.x * 0.45,
+            y: lastCorners[i].y * 0.55 + c.y * 0.45,
+          }));
+        }
       }
-      lastCorners = corners;
-      const inFocus = sharpness >= peakSharpness * 0.88;
+      lastCorners = smoothCorners;
+      const inFocus = sharpness >= peakSharpness * 0.85;
       if (moved < 0.018 && inFocus) {
         stableCount++;
-      } else if (moved < 0.03) {
+      } else if (moved < 0.035) {
         stableCount = Math.max(0, stableCount - 1);
       } else {
         stableCount = Math.max(0, stableCount - 3);
       }
       const prog = Math.min(1, stableCount / STABLE_FRAMES);
-      drawOverlay(corners, prog);
+      drawOverlay(smoothCorners, prog);
       if (!inFocus) {
         setStatus("Autofokus stellt scharf – bitte ruhig halten", "neutral");
       } else {
@@ -522,7 +642,7 @@
       if (autoCapture && stableCount >= STABLE_FRAMES && inFocus) {
         stableCount = 0;
         peakSharpness = 0;
-        captureFrame(corners);
+        captureFrame(smoothCorners);
         return;
       }
     } else {
@@ -530,7 +650,7 @@
       lastCorners = null;
       peakSharpness = 0;
       drawOverlay(null, 0);
-      setStatus(corners ? "Bild noch unscharf – etwas Abstand oder Licht" : "Dokument ins Bild halten (helle Fläche auf dunklem Untergrund)", "neutral");
+      setStatus(corners ? "Bild noch unscharf – etwas Abstand oder Licht" : "Dokument ins Bild halten (Kanten klar sichtbar)", "neutral");
     }
 
     rafId = requestAnimationFrame(loop);

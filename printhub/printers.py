@@ -1,8 +1,11 @@
+import os
 import re
+import ssl
 import subprocess
+import urllib.request
 from urllib.parse import urlparse
 
-from printhub.config import HOST_RE, PRINTER_ID_RE
+from printhub.config import HOST_RE, PRINTER_ID_RE, get_data_dir
 from printhub.security import clean_text
 
 
@@ -31,13 +34,48 @@ def normalize_and_validate_uri(raw: str) -> str:
 
 def resolve_printer_image(name: str = "", model: str = "", ptype: str = "standard") -> str:
     hay = f"{name} {model}".lower()
-    if "brother" in hay or "ql-" in hay or "ql820" in hay:
+    if any(k in hay for k in ("brother", "ql-", "ql8", "hl-", "dcp-", "mfc-", "td-")):
         return "/static/img/brother-ql820nwb.png"
-    if "zebra" in hay or "zd220" in hay or "zd4" in hay or ptype == "thermal":
+    if any(k in hay for k in ("zebra", "zd2", "zd4", "zp", "gk", "gx")) or ptype == "thermal":
         return "/static/img/zebra-zd220.png"
-    if "epson" in hay or "ecotank" in hay or "et-" in hay:
+    if any(k in hay for k in ("epson", "ecotank", "et-", "xp-", "wf-", "l3", "l8")):
         return "/static/img/epson-ecotank.png"
     return "/static/img/printer-ready.png"
+
+
+def get_cached_printer_icon_path(printer_id: str) -> str:
+    if not printer_id or not PRINTER_ID_RE.fullmatch(printer_id):
+        return ""
+    return os.path.join(get_data_dir(), "printer_icons", f"{printer_id}.png")
+
+
+def _cache_ipp_icon(printer_id: str, printer_uri: str, raw_icons: str) -> str:
+    cache_path = get_cached_printer_icon_path(printer_id)
+    if not cache_path:
+        return ""
+    if os.path.isfile(cache_path) and os.path.getsize(cache_path) > 32:
+        return f"/printers/{printer_id}/icon"
+    if not raw_icons:
+        return ""
+    printer_host = (urlparse(printer_uri).hostname or "").lower()
+    urls = [u.strip() for u in raw_icons.split(",") if u.strip()]
+    for u in reversed(urls):
+        pu = urlparse(u)
+        if pu.scheme not in ("http", "https") or not pu.hostname or pu.hostname.lower() != printer_host:
+            continue
+        try:
+            ctx = ssl._create_unverified_context() if pu.scheme == "https" else None
+            req = urllib.request.Request(u, headers={"User-Agent": "PrintHub/1.0"})
+            with urllib.request.urlopen(req, timeout=2, context=ctx) as resp:
+                data = resp.read(512 * 1024 + 1)
+                if len(data) <= 512 * 1024 and data.startswith(b"\x89PNG\r\n\x1a\n"):
+                    os.makedirs(os.path.dirname(cache_path), exist_ok=True)
+                    with open(cache_path, "wb") as f:
+                        f.write(data)
+                    return f"/printers/{printer_id}/icon"
+        except Exception:
+            continue
+    return ""
 
 
 def register_cups_printer(printer_id: str, uri: str):
@@ -85,6 +123,7 @@ def query_printer_status(printer: dict):
     model = ""
     inks = []
     paper = "ok"
+    raw_icons = ""
     try:
         res = subprocess.run(["ipptool", "-tv", printer["uri"], "get-printer-attributes.test"], capture_output=True, text=True, timeout=4)
         txt = res.stdout
@@ -98,6 +137,10 @@ def query_printer_status(printer: dict):
         m_model = re.search(r"printer-make-and-model.*?=\s*(.+)", txt)
         if m_model:
             model = clean_text(m_model.group(1), 60)
+
+        m_icons = re.search(r"printer-icons.*?=\s*(.+)", txt)
+        if m_icons:
+            raw_icons = m_icons.group(1).strip()
 
         reasons_m = re.search(r"printer-state-reasons.*?=\s*(.+)", txt)
         if reasons_m:
@@ -120,12 +163,15 @@ def query_printer_status(printer: dict):
         pass
 
     ptype = printer.get("type", "standard")
+    pid = printer.get("id", "")
+    ipp_icon_url = _cache_ipp_icon(pid, printer.get("uri", ""), raw_icons)
+    img_url = ipp_icon_url or resolve_printer_image(printer.get("name", ""), model, ptype)
     return {
-        "id": printer.get("id"),
+        "id": pid,
         "name": printer.get("name"),
         "model": model,
         "type": ptype,
-        "image": resolve_printer_image(printer.get("name", ""), model, ptype),
+        "image": img_url,
         "ok": ok,
         "online": ok,
         "state": state,

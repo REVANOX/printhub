@@ -17,9 +17,11 @@ from printhub.pdf_engine import (
 )
 from printhub.printers import (
     discover_printers,
+    get_cached_printer_icon_path,
     normalize_and_validate_uri,
     query_printer_status,
     register_cups_printer,
+    resolve_printer_image,
     unregister_cups_printer,
 )
 from printhub.printing import extract_cups_job_id, send_to_lp
@@ -265,6 +267,19 @@ def api_delete_printer(pid):
     save_printers(data)
     unregister_cups_printer(pid)
     return jsonify(ok=True)
+
+
+@bp.route("/printers/<pid>/icon", methods=["GET"])
+def api_printer_icon(pid):
+    if not PRINTER_ID_RE.fullmatch(pid):
+        return jsonify(ok=False), 400
+    cache_path = get_cached_printer_icon_path(pid)
+    if cache_path and os.path.isfile(cache_path):
+        return send_file(cache_path, mimetype="image/png", max_age=3600)
+    data = load_printers()
+    target = next((p for p in data.get("printers", []) if p.get("id") == pid), None)
+    fallback = resolve_printer_image(target.get("name", "") if target else "", "", target.get("type", "standard") if target else "standard")
+    return redirect(fallback)
 
 
 @bp.route("/printers/discover", methods=["GET"])
