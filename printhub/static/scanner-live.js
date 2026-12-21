@@ -6,6 +6,7 @@
   let autoCapture = true;
   let stableCount = 0;
   let lastCorners = null;
+  let peakSharpness = 0;
   let capturedRawCanvas = null; // full-res raw photo
   let editMode = false;
   let editCorners = null; // normalized 0..1 on capturedRawCanvas
@@ -223,13 +224,24 @@
           const denom = H[6] * x + H[7] * y + H[8];
           const sx = (H[0] * x + H[1] * y + H[2]) / denom;
           const sy = (H[3] * x + H[4] * y + H[5]) / denom;
-          const ix = Math.max(0, Math.min(sw - 1, Math.round(sx)));
-          const iy = Math.max(0, Math.min(sh - 1, Math.round(sy)));
-          const si = (iy * sw + ix) * 4;
+          const cx = Math.max(0, Math.min(sw - 1, sx));
+          const cy = Math.max(0, Math.min(sh - 1, sy));
+          const x0 = cx | 0, y0 = cy | 0;
+          const x1 = Math.min(sw - 1, x0 + 1);
+          const y1 = Math.min(sh - 1, y0 + 1);
+          const fx = cx - x0, fy = cy - y0;
+          const w00 = (1 - fx) * (1 - fy);
+          const w10 = fx * (1 - fy);
+          const w01 = (1 - fx) * fy;
+          const w11 = fx * fy;
+          const i00 = (y0 * sw + x0) * 4;
+          const i10 = (y0 * sw + x1) * 4;
+          const i01 = (y1 * sw + x0) * 4;
+          const i11 = (y1 * sw + x1) * 4;
           const di = (y * dw + x) * 4;
-          od[di] = srcData[si];
-          od[di + 1] = srcData[si + 1];
-          od[di + 2] = srcData[si + 2];
+          od[di] = srcData[i00] * w00 + srcData[i10] * w10 + srcData[i01] * w01 + srcData[i11] * w11;
+          od[di + 1] = srcData[i00 + 1] * w00 + srcData[i10 + 1] * w10 + srcData[i01 + 1] * w01 + srcData[i11 + 1] * w11;
+          od[di + 2] = srcData[i00 + 2] * w00 + srcData[i10 + 2] * w10 + srcData[i01 + 2] * w01 + srcData[i11 + 2] * w11;
           od[di + 3] = 255;
         }
       }
@@ -283,9 +295,9 @@
             const gx = Math.min(gw - 1, (x / 24) | 0);
             const localWhite = Math.max(80, grid[gy * gw + gx]);
             let norm = (lum * 255) / localWhite;
-            if (norm > 215) norm = 255;
-            else if (norm < 90) norm = 0;
-            else norm = Math.round(((norm - 90) * 255) / 125);
+            if (norm > 210) norm = 255;
+            else if (norm < 105) norm = 0;
+            else norm = Math.round(((norm - 105) * 255) / 105);
             lum = norm;
           }
           const v = Math.max(0, Math.min(255, Math.round(lum)));
@@ -359,18 +371,27 @@
     const overlay = $("liveScanOverlay");
     const video = $("liveScanVideo");
     if (!overlay || !video || !video.videoWidth) return;
-    if (overlay.width !== video.videoWidth || overlay.height !== video.videoHeight) {
-      overlay.width = video.videoWidth;
-      overlay.height = video.videoHeight;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const ow = Math.max(1, Math.round((overlay.clientWidth || video.clientWidth || video.videoWidth) * dpr));
+    const oh = Math.max(1, Math.round((overlay.clientHeight || video.clientHeight || video.videoHeight) * dpr));
+    if (overlay.width !== ow || overlay.height !== oh) {
+      overlay.width = ow;
+      overlay.height = oh;
     }
     const ctx = overlay.getContext("2d");
-    ctx.clearRect(0, 0, overlay.width, overlay.height);
+    ctx.clearRect(0, 0, ow, oh);
     if (!corners) return;
 
-    const pts = corners.map((c) => ({ x: c.x * overlay.width, y: c.y * overlay.height }));
+    // Map normalized video coords (0..1) through CSS object-fit: cover
+    const vw = video.videoWidth, vh = video.videoHeight;
+    const scale = Math.max(ow / vw, oh / vh);
+    const ox = (ow - vw * scale) / 2;
+    const oy = (oh - vh * scale) / 2;
+    const pts = corners.map((c) => ({ x: c.x * vw * scale + ox, y: c.y * vh * scale + oy }));
+
     ctx.fillStyle = progress > 0.5 ? "rgba(34, 197, 94, 0.22)" : "rgba(34, 197, 94, 0.12)";
     ctx.strokeStyle = "#22c55e";
-    ctx.lineWidth = Math.max(4, overlay.width * 0.005);
+    ctx.lineWidth = Math.max(3, ow * 0.006);
     ctx.beginPath();
     pts.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
     ctx.closePath();
@@ -380,7 +401,7 @@
     pts.forEach((p) => {
       ctx.fillStyle = "#22c55e";
       ctx.beginPath();
-      ctx.arc(p.x, p.y, Math.max(8, overlay.width * 0.01), 0, Math.PI * 2);
+      ctx.arc(p.x, p.y, Math.max(6, ow * 0.012), 0, Math.PI * 2);
       ctx.fill();
     });
   }
@@ -399,30 +420,41 @@
     actx.drawImage(video, 0, 0, AN_W, ah);
     const { corners, sharpness } = detectDocument(actx.getImageData(0, 0, AN_W, ah), AN_W, ah);
 
-    if (corners && sharpness >= 4.0) {
+    const STABLE_FRAMES = 28;
+    if (corners && sharpness >= 7.5) {
+      peakSharpness = Math.max(peakSharpness * 0.97, sharpness);
       let moved = 1;
       if (lastCorners) {
         moved = Math.max(...corners.map((c, i) => Math.hypot(c.x - lastCorners[i].x, c.y - lastCorners[i].y)));
       }
       lastCorners = corners;
-      if (moved < 0.03) {
+      const inFocus = sharpness >= peakSharpness * 0.88;
+      if (moved < 0.018 && inFocus) {
         stableCount++;
+      } else if (moved < 0.03) {
+        stableCount = Math.max(0, stableCount - 1);
       } else {
-        stableCount = Math.max(0, stableCount - 2);
+        stableCount = Math.max(0, stableCount - 3);
       }
-      const prog = Math.min(1, stableCount / 14);
+      const prog = Math.min(1, stableCount / STABLE_FRAMES);
       drawOverlay(corners, prog);
-      setStatus(autoCapture ? `Dokument erkannt – bitte ruhig halten (${Math.round(prog * 100)}%)` : "Dokument erkannt – Auslöser drücken", "ok");
-      if (autoCapture && stableCount >= 14) {
+      if (!inFocus) {
+        setStatus("Autofokus stellt scharf – bitte ruhig halten", "neutral");
+      } else {
+        setStatus(autoCapture ? `Dokument erkannt – bitte ruhig halten (${Math.round(prog * 100)}%)` : "Dokument erkannt – Auslöser drücken", "ok");
+      }
+      if (autoCapture && stableCount >= STABLE_FRAMES && inFocus) {
         stableCount = 0;
+        peakSharpness = 0;
         captureFrame(corners);
         return;
       }
     } else {
       stableCount = 0;
       lastCorners = null;
+      peakSharpness = 0;
       drawOverlay(null, 0);
-      setStatus("Dokument ins Bild halten (helle Fläche auf dunklem Untergrund)", "neutral");
+      setStatus(corners ? "Bild noch unscharf – etwas Abstand oder Licht" : "Dokument ins Bild halten (helle Fläche auf dunklem Untergrund)", "neutral");
     }
 
     rafId = requestAnimationFrame(loop);
@@ -437,15 +469,31 @@
       return;
     }
     try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } },
-        audio: false,
-      });
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { exact: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+          audio: false,
+        });
+      } catch (_exactErr) {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: "environment", width: { ideal: 1920 }, height: { ideal: 1080 } },
+          audio: false,
+        });
+      }
+      const track = stream.getVideoTracks()[0];
+      if (track && track.applyConstraints) {
+        try {
+          await track.applyConstraints({ advanced: [{ focusMode: "continuous" }] });
+        } catch (_afErr) {
+          // Safari ignores focusMode; native continuous AF is active by default
+        }
+      }
       const v = $("liveScanVideo");
       v.srcObject = stream;
       await v.play();
       stableCount = 0;
       lastCorners = null;
+      peakSharpness = 0;
       setStatus("Kamera aktiv – Dokument ins Bild halten", "neutral");
       rafId = requestAnimationFrame(loop);
     } catch (err) {

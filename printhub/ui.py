@@ -269,8 +269,8 @@ HTML = """<!doctype html>
             </label>
           </div>
           <div id="liveCamWrap">
-            <div style="position:relative;border-radius:14px;overflow:hidden;background:#090d16;min-height:260px;max-height:60vh;">
-              <video id="liveScanVideo" playsinline muted style="width:100%;max-height:60vh;object-fit:cover;display:block;"></video>
+            <div style="position:relative;border-radius:14px;overflow:hidden;background:#000;width:100%;height:62dvh;min-height:360px;max-height:640px;">
+              <video id="liveScanVideo" autoplay playsinline muted style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block;"></video>
               <canvas id="liveScanOverlay" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none;"></canvas>
               <div id="liveScanStatus" style="position:absolute;left:12px;right:12px;top:12px;padding:8px 12px;border-radius:10px;background:rgba(15,23,42,0.78);color:#fff;font-size:12.5px;font-weight:600;text-align:center;">Kamera wird gestartet...</div>
             </div>
