@@ -12,11 +12,13 @@ def _stats_path() -> str:
 def _default_stats() -> dict:
     return {
         "labels_printed": 0,
+        "docs_printed": 0,
         "a4_sheets_used": 0,
         "labels_saved": 0,
         "jobs_completed": 0,
         "jobs_failed": 0,
         "by_printer": {},
+        "by_day": {},
         "by_month": {},
         "by_year": {},
     }
@@ -40,29 +42,41 @@ def record_print_stats(
     success: bool,
     printer_name: str,
     labels_count: int = 0,
+    docs_count: int = 0,
     sheets_used: int = 0,
     saved_count: int = 0,
 ) -> dict:
     stats = load_stats()
     now = datetime.now()
+    ymd = now.strftime("%Y-%m-%d")
     ym = now.strftime("%Y-%m")
     yr = now.strftime("%Y")
 
     if success:
         stats["jobs_completed"] += 1
         stats["labels_printed"] += max(0, labels_count)
+        stats["docs_printed"] += max(0, docs_count)
         stats["a4_sheets_used"] += max(0, sheets_used)
         stats["labels_saved"] += max(0, saved_count)
         pname = printer_name or "Printer"
         stats["by_printer"][pname] = stats["by_printer"].get(pname, 0) + 1
 
-        m_entry = stats["by_month"].setdefault(ym, {"labels": 0, "sheets": 0, "jobs": 0, "saved": 0})
+        d_entry = stats["by_day"].setdefault(ymd, {"docs": 0, "labels": 0, "sheets": 0, "jobs": 0, "saved": 0})
+        d_entry["docs"] += max(0, docs_count)
+        d_entry["labels"] += max(0, labels_count)
+        d_entry["sheets"] += max(0, sheets_used)
+        d_entry["saved"] += max(0, saved_count)
+        d_entry["jobs"] += 1
+
+        m_entry = stats["by_month"].setdefault(ym, {"docs": 0, "labels": 0, "sheets": 0, "jobs": 0, "saved": 0})
+        m_entry["docs"] += max(0, docs_count)
         m_entry["labels"] += max(0, labels_count)
         m_entry["sheets"] += max(0, sheets_used)
         m_entry["saved"] += max(0, saved_count)
         m_entry["jobs"] += 1
 
-        y_entry = stats["by_year"].setdefault(yr, {"labels": 0, "sheets": 0, "jobs": 0, "saved": 0})
+        y_entry = stats["by_year"].setdefault(yr, {"docs": 0, "labels": 0, "sheets": 0, "jobs": 0, "saved": 0})
+        y_entry["docs"] += max(0, docs_count)
         y_entry["labels"] += max(0, labels_count)
         y_entry["sheets"] += max(0, sheets_used)
         y_entry["saved"] += max(0, saved_count)

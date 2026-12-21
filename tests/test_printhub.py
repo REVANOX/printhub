@@ -448,3 +448,22 @@ def test_ui_settings_api_token_rate_limit_backup_and_ha_connect(tmp_path, monkey
     # Revoke token -> Bearer no longer works
     assert c.delete("/api/settings/token", headers={"X-CSRF-Token": csrf}).status_code == 200
     assert c2.get("/api/settings", headers={"Authorization": f"Bearer {raw_tok}"}).status_code == 401
+
+
+def test_static_assets_and_printer_model_image_resolution(client):
+    for asset in (
+        "/static/dashboard.css",
+        "/static/icons.js",
+        "/static/scanner-live.js",
+        "/static/img/epson-ecotank.png",
+        "/static/img/brother-ql820nwb.png",
+        "/static/img/zebra-zd220.png",
+        "/static/img/printer-ready.png",
+    ):
+        assert client.get(asset).status_code == 200
+
+    from printhub.printers import resolve_printer_image
+    assert resolve_printer_image("Epson ET-3950", "EPSON ET-3950 Series", "standard") == "/static/img/epson-ecotank.png"
+    assert resolve_printer_image("Label", "Brother QL-820NWB", "thermal") == "/static/img/brother-ql820nwb.png"
+    assert resolve_printer_image("Zebra", "Zebra ZD220", "thermal") == "/static/img/zebra-zd220.png"
+    assert resolve_printer_image("HP OfficeJet", "HP", "standard") == "/static/img/printer-ready.png"

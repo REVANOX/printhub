@@ -468,7 +468,7 @@ def doc_print():
         )
         _after_print_ha_hook(False, fname, msg)
         return jsonify(ok=False, error=msg), 500
-    record_print_stats(True, p["name"], sheets_used=copies if media == "A4" else 0)
+    record_print_stats(True, p["name"], docs_count=copies, sheets_used=copies if media == "A4" else 0)
     job = save_history_entry(
         fname, f"{media} Doc", det, pdf_bytes, bw=bw, duplex=duplex,
         printer_id=p["id"], printer_name=p["name"], media=media, status="completed", cups_job_id=cups_id
@@ -534,7 +534,7 @@ def api_scan_process():
             record_print_stats(False, p["name"])
             save_history_entry("Smartphone Scan", "Scan A4", f"{page_count}p", pdf_bytes, bw=bw, printer_id=p["id"], printer_name=p["name"], media="A4", status="failed", error=msg)
             return jsonify(ok=False, error=msg), 500
-        record_print_stats(True, p["name"], sheets_used=page_count)
+        record_print_stats(True, p["name"], docs_count=page_count, sheets_used=page_count)
         job = save_history_entry("Smartphone Scan", "Scan A4", f"{page_count}p", pdf_bytes, bw=bw, printer_id=p["id"], printer_name=p["name"], media="A4", status="completed", cups_job_id=cups_id)
         return jsonify(ok=True, message=msg, job_id=job["id"], pages=page_count)
 

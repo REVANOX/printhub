@@ -29,6 +29,17 @@ def normalize_and_validate_uri(raw: str) -> str:
     return raw
 
 
+def resolve_printer_image(name: str = "", model: str = "", ptype: str = "standard") -> str:
+    hay = f"{name} {model}".lower()
+    if "brother" in hay or "ql-" in hay or "ql820" in hay:
+        return "/static/img/brother-ql820nwb.png"
+    if "zebra" in hay or "zd220" in hay or "zd4" in hay or ptype == "thermal":
+        return "/static/img/zebra-zd220.png"
+    if "epson" in hay or "ecotank" in hay or "et-" in hay:
+        return "/static/img/epson-ecotank.png"
+    return "/static/img/printer-ready.png"
+
+
 def register_cups_printer(printer_id: str, uri: str):
     if not PRINTER_ID_RE.fullmatch(printer_id) or not normalize_and_validate_uri(uri):
         return
@@ -64,10 +75,14 @@ def discover_printers():
 
 def query_printer_status(printer: dict):
     if not printer:
-        return {"ok": False, "online": False, "state": "none", "label": "No printer", "inks": [], "paper": "unknown"}
+        return {
+            "ok": False, "online": False, "state": "none", "label": "No printer",
+            "inks": [], "paper": "unknown", "model": "", "image": "/static/img/printer-ready.png",
+        }
     ok = False
     state = "offline"
     label = printer["name"]
+    model = ""
     inks = []
     paper = "ok"
     try:
@@ -79,6 +94,10 @@ def query_printer_status(printer: dict):
             ok, state = True, "printing"
         elif "printer-state (enum) = stopped" in txt:
             ok, state, label = False, "stopped", "Stopped"
+
+        m_model = re.search(r"printer-make-and-model.*?=\s*(.+)", txt)
+        if m_model:
+            model = clean_text(m_model.group(1), 60)
 
         reasons_m = re.search(r"printer-state-reasons.*?=\s*(.+)", txt)
         if reasons_m:
@@ -99,10 +118,14 @@ def query_printer_status(printer: dict):
                 inks.append({"name": n[:8], "color": "#cbd5e1" if c == "#000000" else c, "level": max(0, min(100, l))})
     except Exception:
         pass
+
+    ptype = printer.get("type", "standard")
     return {
         "id": printer.get("id"),
         "name": printer.get("name"),
-        "type": printer.get("type", "standard"),
+        "model": model,
+        "type": ptype,
+        "image": resolve_printer_image(printer.get("name", ""), model, ptype),
         "ok": ok,
         "online": ok,
         "state": state,
