@@ -987,7 +987,7 @@ async function updateScanPreview() {
 }
 document.getElementById("scanInput").onchange = async (e) => {
   const files = Array.from(e.target.files || []);
-  const isImg = (f) => (f.type && f.type.startsWith("image/")) || /\.(jpe?g|png|webp|bmp|gif|tiff?)$/i.test(f.name || "");
+  const isImg = (f) => (f.type && f.type.startsWith("image/")) || /\\.(jpe?g|png|webp|bmp|gif|tiff?)$/i.test(f.name || "");
   const imgs = files.filter(isImg);
   const pdfs = files.filter(f => !isImg(f));
   let handledImg = false;
