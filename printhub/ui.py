@@ -522,7 +522,7 @@ HTML = """<!doctype html>
           <div class="card-head"><div class="card-title">🏡 Live-Status (<code>/api/ha/status</code>) & YAML-Alternative</div></div>
           <pre id="haJsonBox">Lade...</pre>
           <div class="card-title" style="margin-top:14px;margin-bottom:8px;">configuration.yaml Beispiel (Pull)</div>
-          <pre id="haYamlBox">rest:
+          <pre id="haYamlBox">{% raw %}rest:
   - resource: http://&lt;DEINE-IP&gt;:8095/api/ha/status
     scan_interval: 30
     sensor:
@@ -531,7 +531,7 @@ HTML = """<!doctype html>
       - name: "PrintHub Warteschlange"
         value_template: "{{ value_json.queue_length }}"
       - name: "PrintHub Blätter gespart"
-        value_template: "{{ value_json.stats.labels_saved }}"</pre>
+        value_template: "{{ value_json.stats.labels_saved }}"{% endraw %}</pre>
         </div>
       </section>
 

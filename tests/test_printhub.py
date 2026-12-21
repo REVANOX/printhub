@@ -39,6 +39,7 @@ def client(tmp_path, monkeypatch):
 
 
 def test_health_and_pwa(client):
+    assert client.get("/").status_code == 200
     assert client.get("/health").get_json() == {"ok": True}
     assert client.get("/manifest.webmanifest").status_code == 200
     assert client.get("/icon-192.png").status_code == 200
