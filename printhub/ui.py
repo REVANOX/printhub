@@ -175,6 +175,12 @@ HTML = """<!doctype html>
                 <button class="mini-btn" id="saveProfileBtn">Profil speichern</button>
               </div>
             </div>
+            <div class="form-grid" style="margin-top:0;margin-bottom:10px;">
+              <div class="field" style="grid-column:1/-1;">
+                <label>Drucker auswählen</label>
+                <select id="labelPrinterSel"></select>
+              </div>
+            </div>
             <div class="form-grid" style="margin-top:0;">
               <div class="field">
                 <label>Etiketten-Raster / Format</label>
@@ -239,6 +245,12 @@ HTML = """<!doctype html>
 
         <div id="panelDoc" style="display:none;">
           <div class="card card-gap">
+            <div class="form-grid" style="margin-top:0;margin-bottom:10px;">
+              <div class="field" style="grid-column:1/-1;">
+                <label>Drucker auswählen</label>
+                <select id="docPrinterSel"></select>
+              </div>
+            </div>
             <label class="file-btn" for="docInput">
               <span>PDF oder Bild für Vollseite drucken</span>
               <small id="docFname">Rechnungen, Verträge, Dokumente …</small>
@@ -998,7 +1010,19 @@ document.getElementById("saveProfileBtn").onclick = async () => {
 async function loadPrinters() {
   const d = await (await fetch("/printers")).json();
   const box = document.getElementById("printerList"); box.innerHTML = "";
+  const lSel = document.getElementById("labelPrinterSel");
+  const dSel = document.getElementById("docPrinterSel");
+  if (lSel) lSel.innerHTML = "";
+  if (dSel) dSel.innerHTML = "";
   (d.printers || []).forEach(p => {
+    const label = p.name + (p.type === "thermal" ? " (Thermo)" : "");
+    [lSel, dSel].forEach(sel => {
+      if (!sel) return;
+      const o = document.createElement("option");
+      o.value = p.id; o.textContent = label;
+      if (p.id === d.active_id) o.selected = true;
+      sel.appendChild(o);
+    });
     const row = document.createElement("div"); row.className = "list-row";
     row.innerHTML = `<div class="list-meta"><div class="list-title"></div><div class="list-sub"></div></div>`;
     row.querySelector(".list-title").textContent = (p.id === d.active_id ? "[Standard] " : "") + p.name;
@@ -1014,6 +1038,17 @@ async function loadPrinters() {
     btns.appendChild(db); row.appendChild(btns); box.appendChild(row);
   });
 }
+["labelPrinterSel", "docPrinterSel"].forEach(id => {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.onchange = async (e) => {
+    const pid = e.target.value;
+    if (!pid) return;
+    await fetch("/printers/active", { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({id: pid}) });
+    await loadPrinters(); await loadState(); loadDashboardAndJobs();
+    toast("Drucker gewechselt");
+  };
+});
 document.getElementById("addPrinterBtn").onclick = async () => {
   const name = document.getElementById("newPrinterName").value.trim(), uri = document.getElementById("newPrinterUri").value.trim(), type = document.getElementById("newPrinterType").value;
   const d = await (await fetch("/printers", { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({name, uri, type}) })).json();
