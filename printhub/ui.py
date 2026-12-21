@@ -838,10 +838,22 @@ document.getElementById("scale").onchange = schedulePreview;
 async function loadState() { usedSlots = (await (await fetch("/state?layout=" + encodeURIComponent(currentLayout))).json()).used_slots || []; renderSheet(); }
 function renderSheet() {
   const lm = LAYOUT_META[currentLayout]; const grid = document.getElementById("sheetGrid");
+  const assigned = items.map(it => it.slot);
   grid.style.gridTemplateColumns = `repeat(${lm.cols}, 1fr)`; grid.innerHTML = "";
   for (let s = 1; s <= lm.count; s++) {
-    const b = document.createElement("button"); b.type = "button"; const u = usedSlots.includes(s);
-    b.className = "sheet-slot" + (u ? " used" : ""); b.textContent = "Slot " + s + (u ? " (belegt)" : "");
+    const b = document.createElement("button"); b.type = "button";
+    const u = usedSlots.includes(s);
+    const a = assigned.includes(s);
+    b.className = "sheet-slot" + (u ? " used" : "");
+    if (a) {
+      b.style.borderColor = "#2563eb";
+      b.style.background = "rgba(37,99,235,0.14)";
+      b.style.color = "var(--text)";
+      b.style.fontWeight = "700";
+      b.textContent = "Slot " + s + " (gewählt)";
+    } else {
+      b.textContent = "Slot " + s + (u ? " (belegt)" : " (frei)");
+    }
     b.onclick = async () => {
       const r = await fetch("/state/toggle", { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({slot: s, layout: currentLayout}) });
       usedSlots = (await r.json()).used_slots || []; renderSheet();
@@ -885,11 +897,16 @@ document.getElementById("fileInput").onchange = (e) => { addFiles(Array.from(e.t
 document.getElementById("clearItemsBtn").onclick = () => { items = []; renderItems(); document.getElementById("prevCard").style.display = "none"; document.getElementById("analyzeBanner").style.display = "none"; };
 document.getElementById("applyAnalyzeBtn").onclick = async () => {
   if (!lastAnalyze) return;
-  if (lastAnalyze.detected_format && LAYOUT_META[lastAnalyze.detected_format]) { currentLayout = lastAnalyze.detected_format; layoutSel.value = currentLayout; await loadState(); }
+  if (lastAnalyze.detected_format && LAYOUT_META[lastAnalyze.detected_format]) {
+    currentLayout = lastAnalyze.detected_format; layoutSel.value = currentLayout; await loadState();
+    const taken = [];
+    items.forEach(it => { it.slot = nextFreeSlot(taken); taken.push(it.slot); });
+  }
   if (lastAnalyze.recommended_printer) { await fetch("/printers/active", { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({id: lastAnalyze.recommended_printer.id}) }); loadDashboardAndJobs(); }
-  schedulePreview(); toast("Empfehlung übernommen");
+  renderItems(); schedulePreview(); toast("Empfehlung übernommen");
 };
 function renderItems() {
+  renderSheet();
   const list = document.getElementById("itemList"); list.innerHTML = "";
   document.getElementById("clearRow").style.display = items.length ? "block" : "none";
   document.getElementById("printBtn").disabled = !items.length; document.getElementById("dlBtn").disabled = !items.length;
@@ -970,15 +987,18 @@ async function updateScanPreview() {
 }
 document.getElementById("scanInput").onchange = async (e) => {
   const files = Array.from(e.target.files || []);
-  const imgs = files.filter(f => f.type && f.type.startsWith("image/"));
-  const pdfs = files.filter(f => !f.type || !f.type.startsWith("image/"));
+  const isImg = (f) => (f.type && f.type.startsWith("image/")) || /\.(jpe?g|png|webp|bmp|gif|tiff?)$/i.test(f.name || "");
+  const imgs = files.filter(isImg);
+  const pdfs = files.filter(f => !isImg(f));
+  let handledImg = false;
   if (imgs.length && window.PrintHubScanner && window.PrintHubScanner.processUploadedImages) {
     document.getElementById("scanFname").textContent = imgs.length + " Bild(er) als Scan aufbereitet";
-    await window.PrintHubScanner.processUploadedImages(imgs);
+    handledImg = await window.PrintHubScanner.processUploadedImages(imgs);
   }
   scanFiles = pdfs;
-  document.getElementById("scanPrintBtn").disabled = !scanFiles.length;
-  document.getElementById("scanDlBtn").disabled = !scanFiles.length;
+  const hasScan = handledImg || scanFiles.length > 0 || (window.PrintHubScanner && window.PrintHubScanner.hasActiveScan && window.PrintHubScanner.hasActiveScan());
+  document.getElementById("scanPrintBtn").disabled = !hasScan;
+  document.getElementById("scanDlBtn").disabled = !hasScan;
   if (scanFiles.length) {
     document.getElementById("scanFname").textContent = scanFiles.length + " PDF(s) gewählt";
     updateScanPreview();
@@ -986,13 +1006,20 @@ document.getElementById("scanInput").onchange = async (e) => {
     document.getElementById("scanFname").textContent = "Wird automatisch zugeschnitten, begradigt & als sauberer Scan aufbereitet";
     document.getElementById("scanPrevCard").style.display = "none";
   }
+  e.target.value = "";
 };
 ["scanCrop","scanEnhance","scanBw"].forEach(id => document.getElementById(id).onchange = updateScanPreview);
 document.getElementById("scanDlBtn").onclick = async () => {
+  if (!scanFiles.length && window.PrintHubScanner && window.PrintHubScanner.hasActiveScan && window.PrintHubScanner.hasActiveScan()) {
+    return window.PrintHubScanner.submitActiveOrPages("download");
+  }
   const r = await fetch("/scan/process", { method: "POST", body: buildScanForm("download") }); if (!r.ok) return;
   const blob = await r.blob(); const u = URL.createObjectURL(blob); const a = document.createElement("a"); a.href = u; a.download = "printhub_scan.pdf"; a.click(); URL.revokeObjectURL(u);
 };
 document.getElementById("scanPrintBtn").onclick = async () => {
+  if (!scanFiles.length && window.PrintHubScanner && window.PrintHubScanner.hasActiveScan && window.PrintHubScanner.hasActiveScan()) {
+    return window.PrintHubScanner.submitActiveOrPages("print");
+  }
   const d = await (await fetch("/scan/process", { method: "POST", body: buildScanForm("print") })).json();
   toast(d.ok ? "Scan gedruckt" : (d.error || "Fehler"), d.ok); loadDashboardAndJobs();
 };

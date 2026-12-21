@@ -381,7 +381,7 @@
 
     let dw = Math.max(200, Math.round(Math.max(topW, botW)));
     let dh = Math.max(200, Math.round(Math.max(leftH, rightH)));
-    const maxDim = 1600;
+    const maxDim = 2200;
     if (Math.max(dw, dh) > maxDim) {
       const s = maxDim / Math.max(dw, dh);
       dw = Math.round(dw * s);
@@ -457,17 +457,27 @@
       const fImg = fCtx.getImageData(0, 0, finalCanvas.width, finalCanvas.height);
       const fd = fImg.data;
       const fw = finalCanvas.width, fh = finalCanvas.height;
+      const lumRaw = new Float32Array(fw * fh);
+      for (let i = 0; i < fw * fh; i++) {
+        const j = i * 4;
+        lumRaw[i] = 0.299 * fd[j] + 0.587 * fd[j + 1] + 0.114 * fd[j + 2];
+      }
+      // Subtle unsharp mask on luminance for razor-sharp text & barcodes
       const lumArr = new Float32Array(fw * fh);
       const intImg = new Float64Array((fw + 1) * (fh + 1));
-
+      const amt = mode === "bw" ? 0.85 : 0.45;
       for (let y = 0; y < fh; y++) {
         let rowSum = 0;
         const rowOff = (y + 1) * (fw + 1);
         const prevOff = y * (fw + 1);
         for (let x = 0; x < fw; x++) {
-          const i = (y * fw + x) * 4;
-          const lum = 0.299 * fd[i] + 0.587 * fd[i + 1] + 0.114 * fd[i + 2];
-          lumArr[y * fw + x] = lum;
+          const idx = y * fw + x;
+          let lum = lumRaw[idx];
+          if (x > 0 && x < fw - 1 && y > 0 && y < fh - 1) {
+            const avg4 = (lumRaw[idx - 1] + lumRaw[idx + 1] + lumRaw[idx - fw] + lumRaw[idx + fw]) * 0.25;
+            lum = Math.max(0, Math.min(255, lum + (lum - avg4) * amt));
+          }
+          lumArr[idx] = lum;
           rowSum += lum;
           intImg[rowOff + x + 1] = intImg[prevOff + x + 1] + rowSum;
         }
@@ -633,13 +643,32 @@
     prevCanvas.getContext("2d").drawImage(warped, 0, 0);
   }
 
-  function captureFrame(detectedCorners) {
+  async function captureFrame(detectedCorners) {
     const video = $("liveScanVideo");
     if (!video || !video.videoWidth) return;
     const raw = document.createElement("canvas");
-    raw.width = video.videoWidth;
-    raw.height = video.videoHeight;
-    raw.getContext("2d").drawImage(video, 0, 0);
+    let gotStill = false;
+    // Prefer full-sensor still photo via ImageCapture when available (Android/Chrome)
+    if (stream && typeof ImageCapture === "function") {
+      try {
+        const track = stream.getVideoTracks()[0];
+        if (track) {
+          const ic = new ImageCapture(track);
+          const blob = await ic.takePhoto();
+          const bmp = await createImageBitmap(blob, { imageOrientation: "from-image" });
+          raw.width = bmp.width;
+          raw.height = bmp.height;
+          raw.getContext("2d").drawImage(bmp, 0, 0);
+          bmp.close?.();
+          gotStill = true;
+        }
+      } catch (_icErr) { /* Safari falls back to video frame */ }
+    }
+    if (!gotStill) {
+      raw.width = video.videoWidth;
+      raw.height = video.videoHeight;
+      raw.getContext("2d").drawImage(video, 0, 0);
+    }
     capturedRawCanvas = raw;
     editCorners = detectedCorners
       ? detectedCorners.map((c) => ({ x: c.x, y: c.y }))
@@ -649,6 +678,7 @@
     stopCamera();
     $("liveCamWrap").style.display = "none";
     $("liveReviewWrap").style.display = "block";
+    if ($("liveScanExportBtns")) $("liveScanExportBtns").style.display = "flex";
     renderPreview();
   }
 
@@ -965,35 +995,78 @@
     return corners || [{ x: 0.04, y: 0.04 }, { x: 0.96, y: 0.04 }, { x: 0.96, y: 0.96 }, { x: 0.04, y: 0.96 }];
   }
 
+  function isImageFile(f) {
+    if (!f) return false;
+    if (f.type && f.type.startsWith("image/")) return true;
+    return /\.(jpe?g|png|webp|bmp|gif|tiff?)$/i.test(f.name || "");
+  }
+
   async function processUploadedImages(files) {
-    const imgFiles = Array.from(files || []).filter((f) => f && f.type && f.type.startsWith("image/"));
+    const imgFiles = Array.from(files || []).filter(isImageFile);
     if (!imgFiles.length) return false;
-    stopCamera();
-    for (let i = 0; i < imgFiles.length - 1; i++) {
-      const raw = await fileToCanvas(imgFiles[i]);
-      const corners = detectCornersOnCanvas(raw);
-      const warped = warpPerspective(raw, corners, scanMode, 0);
-      const dataUrl = warped.toDataURL("image/jpeg", 0.92);
-      const blob = await new Promise((res) => warped.toBlob(res, "image/jpeg", 0.92));
-      scannedPages.push({ dataUrl, blob });
+    try {
+      stopCamera();
+      for (let i = 0; i < imgFiles.length - 1; i++) {
+        const raw = await fileToCanvas(imgFiles[i]);
+        const corners = detectCornersOnCanvas(raw);
+        const warped = warpPerspective(raw, corners, scanMode, 0);
+        const dataUrl = warped.toDataURL("image/jpeg", 0.94);
+        const blob = await new Promise((res) => warped.toBlob(res, "image/jpeg", 0.94));
+        scannedPages.push({ dataUrl, blob });
+      }
+      const lastRaw = await fileToCanvas(imgFiles[imgFiles.length - 1]);
+      capturedRawCanvas = lastRaw;
+      editCorners = detectCornersOnCanvas(lastRaw);
+      scanRot = 0;
+      editMode = false;
+      renderPagesStrip();
+      $("liveCamWrap").style.display = "none";
+      $("liveReviewWrap").style.display = "block";
+      if ($("liveScanExportBtns")) $("liveScanExportBtns").style.display = "flex";
+      renderPreview();
+      $("liveReviewWrap").scrollIntoView({ behavior: "smooth", block: "nearest" });
+      return true;
+    } catch (err) {
+      if (window.toast) window.toast("Bild konnte nicht verarbeitet werden: " + (err.message || err), false);
+      return false;
     }
-    const lastRaw = await fileToCanvas(imgFiles[imgFiles.length - 1]);
-    capturedRawCanvas = lastRaw;
-    editCorners = detectCornersOnCanvas(lastRaw);
-    scanRot = 0;
-    editMode = false;
-    renderPagesStrip();
-    $("liveCamWrap").style.display = "none";
-    $("liveReviewWrap").style.display = "block";
-    renderPreview();
-    $("liveReviewWrap").scrollIntoView({ behavior: "smooth", block: "nearest" });
-    return true;
+  }
+
+  async function submitActiveOrPages(action) {
+    if (!scannedPages.length && capturedRawCanvas) {
+      if (editMode) { editMode = false; renderPreview(); }
+      const canvas = $("liveScanResultCanvas");
+      const fd = new FormData();
+      const blob = await new Promise((res) => canvas.toBlob(res, "image/jpeg", 0.94));
+      if (!blob) return;
+      fd.append("file_0", blob, "scan_1.jpg");
+      fd.append("autocrop", "0");
+      fd.append("enhance", "0");
+      fd.append("bw", "0");
+      fd.append("action", action);
+      const r = await fetch("/scan/process", { method: "POST", body: fd });
+      if (action === "download") {
+        if (!r.ok) return;
+        const b = await r.blob();
+        const u = URL.createObjectURL(b);
+        const a = document.createElement("a"); a.href = u; a.download = "printhub_scan.pdf"; a.click();
+        URL.revokeObjectURL(u);
+      } else {
+        const d = await r.json();
+        if (window.toast) window.toast(d.ok ? "Scan gedruckt!" : (d.error || "Fehler"), d.ok);
+        if (d.ok && window.loadDashboardAndJobs) window.loadDashboardAndJobs();
+      }
+      return;
+    }
+    return submitScannedPages(action);
   }
 
   window.PrintHubScanner = {
     start: startCamera,
     stop: stopCamera,
     processUploadedImages,
+    hasActiveScan: () => !!(scannedPages.length || capturedRawCanvas),
+    submitActiveOrPages,
     init() {
       initCornerDrag();
       $("liveAutoChk")?.addEventListener("change", (e) => { autoCapture = e.target.checked; stableCount = 0; });
@@ -1003,8 +1076,8 @@
       $("liveRotateBtn")?.addEventListener("click", () => { scanRot = (scanRot + 90) % 360; editMode = false; renderPreview(); });
       $("liveColorMode")?.addEventListener("change", (e) => { scanMode = e.target.value; editMode = false; renderPreview(); });
       $("liveAcceptBtn")?.addEventListener("click", acceptCurrentScan);
-      $("liveScanDlBtn")?.addEventListener("click", () => submitScannedPages("download"));
-      $("liveScanPrintBtn")?.addEventListener("click", () => submitScannedPages("print"));
+      $("liveScanDlBtn")?.addEventListener("click", () => submitActiveOrPages("download"));
+      $("liveScanPrintBtn")?.addEventListener("click", () => submitActiveOrPages("print"));
     },
   };
 })();
