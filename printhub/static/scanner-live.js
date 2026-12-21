@@ -140,6 +140,58 @@
     return thresh;
   }
 
+  function morphDilate(src, w, h, r) {
+    const tmp = new Uint8Array(w * h);
+    const out = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) {
+      const row = y * w;
+      let last = -99999;
+      for (let x = 0; x < w; x++) {
+        if (src[row + x]) last = x;
+        if (x - last <= r) tmp[row + x] = 1;
+      }
+      last = 99999;
+      for (let x = w - 1; x >= 0; x--) {
+        if (src[row + x]) last = x;
+        if (last - x <= r) tmp[row + x] = 1;
+      }
+    }
+    for (let x = 0; x < w; x++) {
+      let last = -99999;
+      for (let y = 0; y < h; y++) {
+        if (tmp[y * w + x]) last = y;
+        if (y - last <= r) out[y * w + x] = 1;
+      }
+      last = 99999;
+      for (let y = h - 1; y >= 0; y--) {
+        if (tmp[y * w + x]) last = y;
+        if (last - y <= r) out[y * w + x] = 1;
+      }
+    }
+    return out;
+  }
+
+  function morphErode(src, w, h, r) {
+    const inv = new Uint8Array(w * h);
+    for (let i = 0; i < w * h; i++) inv[i] = src[i] ? 0 : 1;
+    const dil = morphDilate(inv, w, h, r);
+    for (let i = 0; i < w * h; i++) dil[i] = dil[i] ? 0 : 1;
+    return dil;
+  }
+
+  function expandQuad(quad, pad) {
+    const cx = (quad[0].x + quad[1].x + quad[2].x + quad[3].x) / 4;
+    const cy = (quad[0].y + quad[1].y + quad[2].y + quad[3].y) / 4;
+    return quad.map((p) => {
+      const dx = p.x - cx, dy = p.y - cy;
+      const len = Math.hypot(dx, dy) || 1;
+      return {
+        x: Math.max(0.005, Math.min(0.995, p.x + (dx / len) * pad)),
+        y: Math.max(0.005, Math.min(0.995, p.y + (dy / len) * pad)),
+      };
+    });
+  }
+
   function detectDocument(imgData, w, h) {
     const d = imgData.data;
     const n = w * h;
@@ -157,53 +209,43 @@
       satArr[i] = maxC > 0 ? (maxC - minC) / maxC : 0;
     }
 
-    // 3x3 Gaussian blur + 2D Laplacian variance in center 60% for autofocus gate
-    const blur = new Float32Array(n);
+    // 2D Laplacian variance in center 60% for autofocus lock gate
     let lapSum = 0, lapSq = 0, lapCnt = 0;
     const xStart = (w * 0.2) | 0, xEnd = (w * 0.8) | 0;
     const yStart = (h * 0.2) | 0, yEnd = (h * 0.8) | 0;
-    for (let y = 1; y < h - 1; y++) {
-      for (let x = 1; x < w - 1; x++) {
+    for (let y = yStart; y < yEnd; y++) {
+      for (let x = xStart; x < xEnd; x++) {
         const i = y * w + x;
-        blur[i] = (
-          gray[i - w - 1] + 2 * gray[i - w] + gray[i - w + 1] +
-          2 * gray[i - 1] + 4 * gray[i] + 2 * gray[i + 1] +
-          gray[i + w - 1] + 2 * gray[i + w] + gray[i + w + 1]
-        ) / 16;
-        if (x >= xStart && x < xEnd && y >= yStart && y < yEnd) {
-          const lap = 4 * gray[i] - gray[i - 1] - gray[i + 1] - gray[i - w] - gray[i + w];
-          lapSum += lap;
-          lapSq += lap * lap;
-          lapCnt++;
-        }
+        const lap = 4 * gray[i] - gray[i - 1] - gray[i + 1] - gray[i - w] - gray[i + w];
+        lapSum += lap;
+        lapSq += lap * lap;
+        lapCnt++;
       }
     }
     const lapMean = lapCnt ? lapSum / lapCnt : 0;
     const sharpness = lapCnt ? Math.sqrt(Math.max(0, lapSq / lapCnt - lapMean * lapMean)) : 0;
 
-    // Sobel edge magnitude + Otsu foreground mask (edges break background-to-paper bridges)
-    const otsu = Math.max(95, Math.min(185, otsuThreshold(hist, n)));
-    const mask = new Uint8Array(n);
-    for (let y = 2; y < h - 2; y++) {
-      for (let x = 2; x < w - 2; x++) {
-        const i = y * w + x;
-        const gx = -blur[i - w - 1] + blur[i - w + 1] - 2 * blur[i - 1] + 2 * blur[i + 1] - blur[i + w - 1] + blur[i + w + 1];
-        const gy = -blur[i - w - 1] - 2 * blur[i - w] - blur[i - w + 1] + blur[i + w - 1] + 2 * blur[i + w] + blur[i + w + 1];
-        const grad = Math.abs(gx) + Math.abs(gy);
-        if (grad < 85 && blur[i] >= otsu && satArr[i] < 0.36) {
-          mask[i] = 1;
-        }
-      }
+    // Otsu bright-paper mask (white or cream document)
+    const otsu = Math.max(92, Math.min(182, otsuThreshold(hist, n)));
+    const rawMask = new Uint8Array(n);
+    for (let i = 0; i < n; i++) {
+      if (gray[i] >= otsu && satArr[i] < 0.36) rawMask[i] = 1;
     }
 
-    // Find largest 4-connected component on stride-2 grid (fast & immune to background clutter)
+    // jscanify/OpenCV-style Morphological Closing (dilate -> erode):
+    // Bridges across dark barcodes, text lines, and borders so the ENTIRE sheet
+    // (including the top header!) stays ONE connected component!
+    const closeR = Math.max(4, Math.round(Math.min(w, h) * 0.028));
+    const closed = morphErode(morphDilate(rawMask, w, h, closeR), w, h, closeR);
+
+    // Find largest 4-connected component (stride 2 for speed)
     const visited = new Uint8Array(n);
     let bestPts = [];
     const queue = new Int32Array(n);
     for (let y = 4; y < h - 4; y += 2) {
       for (let x = 4; x < w - 4; x += 2) {
         const start = y * w + x;
-        if (!mask[start] || visited[start]) continue;
+        if (!closed[start] || visited[start]) continue;
         let head = 0, tail = 0;
         queue[tail++] = start;
         visited[start] = 1;
@@ -214,7 +256,7 @@
           comp.push({ x: cx, y: cy });
           const nbs = [cur - 2, cur + 2, cur - 2 * w, cur + 2 * w];
           for (const nb of nbs) {
-            if (nb >= 0 && nb < n && mask[nb] && !visited[nb]) {
+            if (nb >= 0 && nb < n && closed[nb] && !visited[nb]) {
               visited[nb] = 1;
               queue[tail++] = nb;
             }
@@ -241,8 +283,10 @@
       }
     }
 
+    // Small outward padding (~1.2%) so top edges/headers are never clipped
+    const normQuad = quad.map((c) => ({ x: c.x / w, y: c.y / h }));
     return {
-      corners: quad.map((c) => ({ x: c.x / w, y: c.y / h })),
+      corners: expandQuad(normQuad, 0.012),
       sharpness,
     };
   }
@@ -609,8 +653,8 @@
     actx.drawImage(video, 0, 0, AN_W, ah);
     const { corners, sharpness } = detectDocument(actx.getImageData(0, 0, AN_W, ah), AN_W, ah);
 
-    const STABLE_FRAMES = 24;
-    if (corners && sharpness >= 14.0) {
+    const STABLE_FRAMES = 22;
+    if (corners && sharpness >= 10.0) {
       peakSharpness = Math.max(peakSharpness * 0.97, sharpness);
       let moved = 1;
       let smoothCorners = corners;
@@ -664,15 +708,18 @@
       setStatus("Live-Kamera erfordert HTTPS oder localhost. Nutze alternativ den Datei-Upload unten.", "err");
       return;
     }
+    const isPortrait = window.innerHeight > window.innerWidth;
+    const idealW = isPortrait ? 1080 : 1920;
+    const idealH = isPortrait ? 1440 : 1080;
     try {
       try {
         stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { exact: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+          video: { facingMode: { exact: "environment" }, width: { ideal: idealW }, height: { ideal: idealH } },
           audio: false,
         });
       } catch (_exactErr) {
         stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: "environment", width: { ideal: 1920 }, height: { ideal: 1080 } },
+          video: { facingMode: "environment", width: { ideal: idealW }, height: { ideal: idealH } },
           audio: false,
         });
       }

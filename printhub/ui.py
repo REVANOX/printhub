@@ -269,10 +269,10 @@ HTML = """<!doctype html>
             </label>
           </div>
           <div id="liveCamWrap">
-            <div style="position:relative;border-radius:14px;overflow:hidden;background:#000;width:100%;height:62dvh;min-height:360px;max-height:640px;">
-              <video id="liveScanVideo" autoplay playsinline muted style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block;"></video>
-              <canvas id="liveScanOverlay" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none;"></canvas>
-              <div id="liveScanStatus" style="position:absolute;left:12px;right:12px;top:12px;padding:8px 12px;border-radius:10px;background:rgba(15,23,42,0.78);color:#fff;font-size:12.5px;font-weight:600;text-align:center;">Kamera wird gestartet...</div>
+            <div style="position:relative;border-radius:14px;overflow:hidden;background:#000;width:100%;aspect-ratio:3/4;max-height:70vh;margin:0 auto;">
+              <video id="liveScanVideo" autoplay playsinline webkit-playsinline muted style="position:absolute;top:0;left:0;width:100%;height:100%;min-width:100%;min-height:100%;object-fit:cover;display:block;"></video>
+              <canvas id="liveScanOverlay" style="position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;"></canvas>
+              <div id="liveScanStatus" style="position:absolute;left:10px;right:10px;top:10px;padding:8px 12px;border-radius:10px;background:rgba(15,23,42,0.82);color:#fff;font-size:12.5px;font-weight:600;text-align:center;">Kamera wird gestartet...</div>
             </div>
             <div style="display:flex;justify-content:center;gap:12px;margin-top:12px;">
               <button type="button" class="btn btn-primary" id="liveShutterBtn" style="padding:12px 24px;border-radius:999px;">Manuell aufnehmen</button>
