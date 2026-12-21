@@ -222,10 +222,10 @@
       }
       if (!cnt) return false;
       const diff = (inSum - outSum) / cnt;
-      if (diff >= 10) strongEdges++;
-      else if (diff < 2) return false; // Clearly inside white paper -> clipped!
+      if (diff >= 12) strongEdges++;
+      else return false; // Every edge must sit on a real paper-to-background boundary
     }
-    return strongEdges >= 3;
+    return strongEdges === 4;
   }
 
   function detectDocument(imgData, w, h) {
@@ -324,10 +324,10 @@
       return { corners: null, sharpness };
     }
 
-    // Small outward padding (~1.5%) so top edges/headers are never clipped
+    // Tiny inward inset (~0.5%) so dark desk background is never pulled into scan edges
     const normQuad = quad.map((c) => ({ x: c.x / w, y: c.y / h }));
     return {
-      corners: expandQuad(normQuad, 0.015),
+      corners: expandQuad(normQuad, -0.005),
       sharpness,
     };
   }
@@ -527,6 +527,45 @@
         }
       }
       fCtx.putImageData(fImg, 0, 0);
+    }
+
+    // Trim any residual dark desk strips along the 4 edges (prevents black side bars)
+    const tw = finalCanvas.width, th = finalCanvas.height;
+    const tCtx = finalCanvas.getContext("2d");
+    const tData = tCtx.getImageData(0, 0, tw, th).data;
+    const maxTrimX = Math.floor(tw * 0.06);
+    const maxTrimY = Math.floor(th * 0.06);
+    const colLum = (x) => {
+      let s = 0, c = 0;
+      for (let y = 0; y < th; y += 4) {
+        const i = (y * tw + x) * 4;
+        s += 0.299 * tData[i] + 0.587 * tData[i + 1] + 0.114 * tData[i + 2];
+        c++;
+      }
+      return c ? s / c : 255;
+    };
+    const rowLum = (y) => {
+      let s = 0, c = 0;
+      for (let x = 0; x < tw; x += 4) {
+        const i = (y * tw + x) * 4;
+        s += 0.299 * tData[i] + 0.587 * tData[i + 1] + 0.114 * tData[i + 2];
+        c++;
+      }
+      return c ? s / c : 255;
+    };
+    let left = 0, right = tw - 1, top = 0, bottom = th - 1;
+    while (left < maxTrimX && colLum(left) < 120) left++;
+    while (right > tw - 1 - maxTrimX && colLum(right) < 120) right--;
+    while (top < maxTrimY && rowLum(top) < 120) top++;
+    while (bottom > th - 1 - maxTrimY && rowLum(bottom) < 120) bottom--;
+    if (left > 0 || top > 0 || right < tw - 1 || bottom < th - 1) {
+      const cw = Math.max(100, right - left + 1);
+      const ch = Math.max(100, bottom - top + 1);
+      const cropped = document.createElement("canvas");
+      cropped.width = cw;
+      cropped.height = ch;
+      cropped.getContext("2d").drawImage(finalCanvas, left, top, cw, ch, 0, 0, cw, ch);
+      return cropped;
     }
 
     return finalCanvas;
@@ -735,8 +774,8 @@
     actx.drawImage(video, 0, 0, AN_W, ah);
     const { corners, sharpness } = detectDocument(actx.getImageData(0, 0, AN_W, ah), AN_W, ah);
 
-    const STABLE_FRAMES = 22;
-    if (corners && sharpness >= 10.0) {
+    const STABLE_FRAMES = 28;
+    if (corners && sharpness >= 12.0) {
       peakSharpness = Math.max(peakSharpness * 0.97, sharpness);
       let moved = 1;
       let smoothCorners = corners;
@@ -751,7 +790,7 @@
       }
       lastCorners = smoothCorners;
       const inFocus = sharpness >= peakSharpness * 0.85;
-      if (moved < 0.018 && inFocus) {
+      if (moved < 0.015 && inFocus) {
         stableCount++;
       } else if (moved < 0.035) {
         stableCount = Math.max(0, stableCount - 1);
