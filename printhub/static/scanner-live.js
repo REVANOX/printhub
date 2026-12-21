@@ -11,6 +11,9 @@
   let editMode = false;
   let editCorners = null; // normalized 0..1 on capturedRawCanvas
   let dragIdx = -1;
+  let dragEdge = -1; // 0:top, 1:right, 2:bottom, 3:left
+  let dragStartPos = null;
+  let dragStartCorners = null;
   let scanMode = "bw"; // "color" | "gray" | "bw"
   let scanRot = 0; // 0, 90, 180, 270
   let scannedPages = []; // array of { dataUrl, blob }
@@ -310,35 +313,108 @@
     return finalCanvas;
   }
 
+  function updateEditBtnUI() {
+    const btn = $("liveEditCornersBtn");
+    if (!btn) return;
+    btn.textContent = editMode ? "Zuschnitt anwenden" : "Kanten / Zuschnitt";
+    btn.className = editMode ? "btn btn-primary" : "btn btn-secondary";
+  }
+
   function renderPreview() {
     if (!capturedRawCanvas) return;
     const prevCanvas = $("liveScanResultCanvas");
     if (!prevCanvas) return;
+    updateEditBtnUI();
 
     if (editMode) {
-      prevCanvas.width = capturedRawCanvas.width;
-      prevCanvas.height = capturedRawCanvas.height;
+      const w = capturedRawCanvas.width, h = capturedRawCanvas.height;
+      prevCanvas.width = w;
+      prevCanvas.height = h;
       const ctx = prevCanvas.getContext("2d");
       ctx.drawImage(capturedRawCanvas, 0, 0);
-      const pts = editCorners.map((c) => ({ x: c.x * prevCanvas.width, y: c.y * prevCanvas.height }));
+      const pts = editCorners.map((c) => ({ x: c.x * w, y: c.y * h }));
+
+      // Darken area outside the crop polygon (PDF-crop style)
+      ctx.save();
+      ctx.fillStyle = "rgba(15, 23, 42, 0.55)";
+      ctx.beginPath();
+      ctx.rect(0, 0, w, h);
+      pts.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+      ctx.closePath();
+      ctx.fill("evenodd");
+      ctx.restore();
+
+      // Crop border
       ctx.strokeStyle = "#22c55e";
-      ctx.lineWidth = Math.max(4, prevCanvas.width * 0.005);
-      ctx.fillStyle = "rgba(34, 197, 94, 0.15)";
+      ctx.lineWidth = Math.max(4, w * 0.005);
       ctx.beginPath();
       pts.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
       ctx.closePath();
-      ctx.fill();
       ctx.stroke();
-      const r = Math.max(14, prevCanvas.width * 0.02);
-      pts.forEach((p) => {
-        ctx.fillStyle = "#22c55e";
+
+      // Edge-midpoint handles (bars)
+      const edgeLen = Math.max(24, w * 0.04);
+      const edgeThick = Math.max(8, w * 0.012);
+      for (let e = 0; e < 4; e++) {
+        const a = pts[e], b = pts[(e + 1) % 4];
+        const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+        const ang = Math.atan2(b.y - a.y, b.x - a.x);
+        ctx.save();
+        ctx.translate(mx, my);
+        ctx.rotate(ang);
+        ctx.fillStyle = dragEdge === e ? "#38bdf8" : "#22c55e";
+        ctx.strokeStyle = "#fff";
+        ctx.lineWidth = Math.max(2, w * 0.003);
+        ctx.beginPath();
+        ctx.roundRect(-edgeLen / 2, -edgeThick / 2, edgeLen, edgeThick, edgeThick / 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Corner handles
+      const r = Math.max(16, w * 0.024);
+      pts.forEach((p, idx) => {
+        ctx.fillStyle = dragIdx === idx ? "#38bdf8" : "#22c55e";
         ctx.beginPath();
         ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
         ctx.fill();
         ctx.strokeStyle = "#fff";
-        ctx.lineWidth = 3;
+        ctx.lineWidth = Math.max(3, w * 0.004);
         ctx.stroke();
       });
+
+      // Magnifier loupe while dragging a corner
+      if (dragIdx !== -1) {
+        const dp = pts[dragIdx];
+        const lr = Math.max(68, w * 0.12);
+        const lx = dp.x < w / 2 ? w - lr - 20 : lr + 20;
+        const ly = lr + 20;
+        const srcBox = lr * 0.55;
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(lx, ly, lr, 0, Math.PI * 2);
+        ctx.clip();
+        ctx.fillStyle = "#000";
+        ctx.fillRect(lx - lr, ly - lr, lr * 2, lr * 2);
+        ctx.drawImage(
+          capturedRawCanvas,
+          dp.x - srcBox, dp.y - srcBox, srcBox * 2, srcBox * 2,
+          lx - lr, ly - lr, lr * 2, lr * 2
+        );
+        ctx.strokeStyle = "#22c55e";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(lx - 14, ly); ctx.lineTo(lx + 14, ly);
+        ctx.moveTo(lx, ly - 14); ctx.lineTo(lx, ly + 14);
+        ctx.stroke();
+        ctx.restore();
+        ctx.strokeStyle = "#fff";
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.arc(lx, ly, lr, 0, Math.PI * 2);
+        ctx.stroke();
+      }
       return;
     }
 
@@ -569,21 +645,62 @@
     const down = (e) => {
       if (!editMode || !editCorners) return;
       const p = getPos(e);
-      let best = -1, bestD = 0.08;
+      let best = -1, bestD = 0.11;
       editCorners.forEach((pt, i) => {
         const d = Math.hypot(pt.x - p.x, pt.y - p.y);
         if (d < bestD) { bestD = d; best = i; }
       });
       dragIdx = best;
-      if (dragIdx !== -1) e.preventDefault();
+      dragEdge = -1;
+      if (dragIdx === -1) {
+        let bestE = -1, bestED = 0.09;
+        for (let i = 0; i < 4; i++) {
+          const a = editCorners[i], b = editCorners[(i + 1) % 4];
+          const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+          const d = Math.hypot(mx - p.x, my - p.y);
+          if (d < bestED) { bestED = d; bestE = i; }
+        }
+        dragEdge = bestE;
+        if (dragEdge !== -1) {
+          dragStartPos = p;
+          dragStartCorners = editCorners.map((c) => ({ x: c.x, y: c.y }));
+        }
+      }
+      if (dragIdx !== -1 || dragEdge !== -1) {
+        e.preventDefault();
+        renderPreview();
+      }
     };
     const move = (e) => {
-      if (!editMode || dragIdx === -1) return;
+      if (!editMode || (dragIdx === -1 && dragEdge === -1)) return;
       e.preventDefault();
-      editCorners[dragIdx] = getPos(e);
+      const p = getPos(e);
+      if (dragIdx !== -1) {
+        editCorners[dragIdx] = p;
+      } else if (dragEdge !== -1 && dragStartPos && dragStartCorners) {
+        const dx = p.x - dragStartPos.x;
+        const dy = p.y - dragStartPos.y;
+        const i1 = dragEdge, i2 = (dragEdge + 1) % 4;
+        editCorners[i1] = {
+          x: Math.max(0.01, Math.min(0.99, dragStartCorners[i1].x + dx)),
+          y: Math.max(0.01, Math.min(0.99, dragStartCorners[i1].y + dy)),
+        };
+        editCorners[i2] = {
+          x: Math.max(0.01, Math.min(0.99, dragStartCorners[i2].x + dx)),
+          y: Math.max(0.01, Math.min(0.99, dragStartCorners[i2].y + dy)),
+        };
+      }
       renderPreview();
     };
-    const up = () => { dragIdx = -1; };
+    const up = () => {
+      if (dragIdx !== -1 || dragEdge !== -1) {
+        dragIdx = -1;
+        dragEdge = -1;
+        dragStartPos = null;
+        dragStartCorners = null;
+        renderPreview();
+      }
+    };
     c.addEventListener("mousedown", down); c.addEventListener("touchstart", down, { passive: false });
     window.addEventListener("mousemove", move); window.addEventListener("touchmove", move, { passive: false });
     window.addEventListener("mouseup", up); window.addEventListener("touchend", up);

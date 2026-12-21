@@ -292,7 +292,7 @@ HTML = """<!doctype html>
                 </select>
               </div>
               <div class="field" style="display:flex;align-items:flex-end;gap:8px;">
-                <button type="button" class="btn btn-secondary" id="liveEditCornersBtn" style="flex:1;">Ecken</button>
+                <button type="button" class="btn btn-secondary" id="liveEditCornersBtn" style="flex:1;">Kanten / Zuschnitt</button>
                 <button type="button" class="btn btn-secondary" id="liveRotateBtn" style="flex:1;">Drehen</button>
               </div>
             </div>
