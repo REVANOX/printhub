@@ -259,60 +259,16 @@ HTML = """<!doctype html>
         </div>
       </section>
 
-      <!-- 3. SMART DOCUMENT SCANNER -->
+      <!-- 3. DOCUMENT SCAN UPLOAD -->
       <section class="view" id="view-scan">
         <div class="card card-gap">
-          <div class="card-head">
-            <div class="card-title"><span data-ico="camera" data-sz="18"></span><span>Smart Document Scanner (Live)</span></div>
-            <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer;">
-              <input type="checkbox" id="liveAutoChk" checked> <span>Auto-Aufnahme</span>
-            </label>
+          <div class="card-head"><div class="card-title"><span data-ico="camera" data-sz="18"></span><span>Scan / Foto hochladen</span></div></div>
+          <div style="font-size:13px;color:var(--muted);margin-bottom:12px;line-height:1.5;">
+            Tipp für beste Qualität: Scanne direkt mit der <b>iPhone-Dateien-/Notizen-App</b> (<i>⋯ → Dokumente scannen</i>) oder auf Android mit <b>Google Drive / OSS Document Scanner</b> und lade das PDF oder Foto hier hoch.
           </div>
-          <div id="liveCamWrap">
-            <div style="position:relative;border-radius:14px;overflow:hidden;background:#000;width:100%;aspect-ratio:3/4;max-height:70vh;margin:0 auto;">
-              <video id="liveScanVideo" autoplay playsinline webkit-playsinline muted style="position:absolute;top:0;left:0;width:100%;height:100%;min-width:100%;min-height:100%;object-fit:cover;display:block;"></video>
-              <canvas id="liveScanOverlay" style="position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;"></canvas>
-              <div id="liveScanStatus" style="position:absolute;left:10px;right:10px;top:10px;padding:8px 12px;border-radius:10px;background:rgba(15,23,42,0.82);color:#fff;font-size:12.5px;font-weight:600;text-align:center;">Kamera wird gestartet...</div>
-            </div>
-            <div style="display:flex;justify-content:center;gap:12px;margin-top:12px;">
-              <button type="button" class="btn btn-primary" id="liveShutterBtn" style="padding:12px 24px;border-radius:999px;">Manuell aufnehmen</button>
-            </div>
-          </div>
-          <div id="liveReviewWrap" style="display:none;">
-            <div style="border-radius:12px;overflow:hidden;border:1px solid var(--border);background:#0f172a;text-align:center;">
-              <canvas id="liveScanResultCanvas" style="max-width:100%;max-height:58vh;display:block;margin:0 auto;touch-action:none;"></canvas>
-            </div>
-            <div class="form-grid" style="margin-top:10px;">
-              <div class="field">
-                <label>Farbmodus</label>
-                <select id="liveColorMode">
-                  <option value="bw">Schwarz-Weiß (Dokument)</option>
-                  <option value="magic">Magic Color (Weiß + Farbe)</option>
-                  <option value="gray">Graustufen</option>
-                  <option value="color">Originalfarbe</option>
-                </select>
-              </div>
-              <div class="field" style="display:flex;align-items:flex-end;gap:8px;">
-                <button type="button" class="btn btn-secondary" id="liveEditCornersBtn" style="flex:1;">Kanten / Zuschnitt</button>
-                <button type="button" class="btn btn-secondary" id="liveRotateBtn" style="flex:1;">Drehen</button>
-              </div>
-            </div>
-            <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:12px;">
-              <button type="button" class="btn btn-primary" id="liveAcceptBtn" style="flex:1;">Scan übernehmen (+ Seite)</button>
-              <button type="button" class="btn btn-secondary" id="liveRetakeBtn">Erneut</button>
-            </div>
-          </div>
-          <div id="liveScanPages" style="display:flex;gap:10px;flex-wrap:wrap;margin-top:14px;"></div>
-          <div id="liveScanExportBtns" style="display:none;gap:10px;flex-wrap:wrap;margin-top:12px;">
-            <button type="button" class="btn btn-primary" id="liveScanPrintBtn">Direkt drucken</button>
-            <button type="button" class="btn btn-secondary" id="liveScanDlBtn">Als PDF speichern</button>
-          </div>
-        </div>
-        <div class="card card-gap">
-          <div class="card-head"><div class="card-title">Alternative: Foto / Datei hochladen</div></div>
           <label class="file-btn" for="scanInput">
-            <span>Foto / Dokument aus Mediathek wählen</span>
-            <small id="scanFname">Wird automatisch zugeschnitten, begradigt &amp; als sauberer Scan aufbereitet</small>
+            <span>Scan, PDF oder Foto auswählen</span>
+            <small id="scanFname">Optional mit automatischem Zuschnitt, Schatten-Entfernung &amp; S/W-Dokumentmodus</small>
           </label>
           <input id="scanInput" type="file" accept="image/*,.pdf" multiple>
           <div class="opts">
@@ -322,7 +278,7 @@ HTML = """<!doctype html>
           </div>
         </div>
         <div class="card card-gap preview-box" id="scanPrevCard" style="display:none">
-          <div class="card-head"><div class="card-title">Vorschau (Upload)</div><span id="scanPageCount"></span></div>
+          <div class="card-head"><div class="card-title">Vorschau</div><span id="scanPageCount"></span></div>
           <img id="scanPrevImg" alt="Scan preview">
         </div>
         <div style="display:flex;gap:10px;flex-wrap:wrap;">
@@ -618,7 +574,6 @@ function showView(v, sub) {
   document.getElementById("pageTitle").textContent = t;
   document.getElementById("pageSub").textContent = s;
   closeMenu();
-  if (v === "scan") window.PrintHubScanner?.start(); else window.PrintHubScanner?.stop();
   if (v === "print" && sub === "doc") switchPrintSub("doc");
   if (v === "print" && sub === "labels") switchPrintSub("labels");
   if (v === "queue" || v === "history" || v === "dashboard") loadDashboardAndJobs();
@@ -985,41 +940,25 @@ async function updateScanPreview() {
   const d = await (await fetch("/scan/process", { method: "POST", body: buildScanForm("preview") })).json();
   if (d.ok) { document.getElementById("scanPrevImg").src = "data:image/png;base64," + d.preview; document.getElementById("scanPageCount").textContent = d.pages + " Seite(n)"; document.getElementById("scanPrevCard").style.display = "block"; }
 }
-document.getElementById("scanInput").onchange = async (e) => {
-  const files = Array.from(e.target.files || []);
-  const isImg = (f) => (f.type && f.type.startsWith("image/")) || /\\.(jpe?g|png|webp|bmp|gif|tiff?)$/i.test(f.name || "");
-  const imgs = files.filter(isImg);
-  const pdfs = files.filter(f => !isImg(f));
-  let handledImg = false;
-  if (imgs.length && window.PrintHubScanner && window.PrintHubScanner.processUploadedImages) {
-    document.getElementById("scanFname").textContent = imgs.length + " Bild(er) als Scan aufbereitet";
-    handledImg = await window.PrintHubScanner.processUploadedImages(imgs);
-  }
-  scanFiles = pdfs;
-  const hasScan = handledImg || scanFiles.length > 0 || (window.PrintHubScanner && window.PrintHubScanner.hasActiveScan && window.PrintHubScanner.hasActiveScan());
-  document.getElementById("scanPrintBtn").disabled = !hasScan;
-  document.getElementById("scanDlBtn").disabled = !hasScan;
+document.getElementById("scanInput").onchange = (e) => {
+  scanFiles = Array.from(e.target.files || []);
+  document.getElementById("scanPrintBtn").disabled = !scanFiles.length;
+  document.getElementById("scanDlBtn").disabled = !scanFiles.length;
   if (scanFiles.length) {
-    document.getElementById("scanFname").textContent = scanFiles.length + " PDF(s) gewählt";
+    document.getElementById("scanFname").textContent = scanFiles.length + " Datei(en) gewählt";
     updateScanPreview();
-  } else if (!imgs.length) {
-    document.getElementById("scanFname").textContent = "Wird automatisch zugeschnitten, begradigt & als sauberer Scan aufbereitet";
+  } else {
+    document.getElementById("scanFname").textContent = "Optional mit automatischem Zuschnitt, Schatten-Entfernung & S/W-Dokumentmodus";
     document.getElementById("scanPrevCard").style.display = "none";
   }
   e.target.value = "";
 };
 ["scanCrop","scanEnhance","scanBw"].forEach(id => document.getElementById(id).onchange = updateScanPreview);
 document.getElementById("scanDlBtn").onclick = async () => {
-  if (!scanFiles.length && window.PrintHubScanner && window.PrintHubScanner.hasActiveScan && window.PrintHubScanner.hasActiveScan()) {
-    return window.PrintHubScanner.submitActiveOrPages("download");
-  }
   const r = await fetch("/scan/process", { method: "POST", body: buildScanForm("download") }); if (!r.ok) return;
   const blob = await r.blob(); const u = URL.createObjectURL(blob); const a = document.createElement("a"); a.href = u; a.download = "printhub_scan.pdf"; a.click(); URL.revokeObjectURL(u);
 };
 document.getElementById("scanPrintBtn").onclick = async () => {
-  if (!scanFiles.length && window.PrintHubScanner && window.PrintHubScanner.hasActiveScan && window.PrintHubScanner.hasActiveScan()) {
-    return window.PrintHubScanner.submitActiveOrPages("print");
-  }
   const d = await (await fetch("/scan/process", { method: "POST", body: buildScanForm("print") })).json();
   toast(d.ok ? "Scan gedruckt" : (d.error || "Fehler"), d.ok); loadDashboardAndJobs();
 };
@@ -1200,8 +1139,6 @@ async function loadInfo() {
 
 loadInfo(); loadSettingsUI(); loadProfiles(); loadState(); loadPrinters(); loadDashboardAndJobs();
 </script>
-<script src="/static/scanner-live.js"></script>
-<script>window.PrintHubScanner?.init();</script>
 </body>
 </html>"""
 

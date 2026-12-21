@@ -41,8 +41,6 @@ def client(tmp_path, monkeypatch):
 def test_health_and_pwa(client):
     home = client.get("/")
     assert home.status_code == 200
-    assert b"scanner-live.js" in home.data
-    assert client.get("/static/scanner-live.js").status_code == 200
     assert client.get("/health").get_json() == {"ok": True}
     assert client.get("/manifest.webmanifest").status_code == 200
     assert client.get("/icon-192.png").status_code == 200
@@ -454,7 +452,6 @@ def test_static_assets_and_printer_model_image_resolution(client):
     for asset in (
         "/static/dashboard.css",
         "/static/icons.js",
-        "/static/scanner-live.js",
         "/static/img/epson-ecotank.png",
         "/static/img/brother-ql820nwb.png",
         "/static/img/zebra-zd220.png",
