@@ -1,0 +1,560 @@
+/* PrintHub Smart Document Scanner - 100% local browser CV (MediaDevices + Canvas + Homography) */
+(() => {
+  const AN_W = 240;
+  let stream = null;
+  let rafId = null;
+  let autoCapture = true;
+  let stableCount = 0;
+  let lastCorners = null;
+  let capturedRawCanvas = null; // full-res raw photo
+  let editMode = false;
+  let editCorners = null; // normalized 0..1 on capturedRawCanvas
+  let dragIdx = -1;
+  let scanMode = "bw"; // "color" | "gray" | "bw"
+  let scanRot = 0; // 0, 90, 180, 270
+  let scannedPages = []; // array of { dataUrl, blob }
+
+  const $ = (id) => document.getElementById(id);
+
+  function setStatus(txt, tone = "neutral") {
+    const el = $("liveScanStatus");
+    if (!el) return;
+    el.textContent = txt;
+    el.dataset.tone = tone;
+  }
+
+  function orderCorners(pts) {
+    // pts: [{x,y}, ...] -> [TL, TR, BR, BL]
+    const sum = pts.map((p) => ({ p, s: p.x + p.y })).sort((a, b) => a.s - b.s);
+    const diff = pts.map((p) => ({ p, d: p.y - p.x })).sort((a, b) => a.d - b.d);
+    return [sum[0].p, diff[0].p, sum[3].p, diff[3].p];
+  }
+
+  function polyArea(pts) {
+    let a = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const j = (i + 1) % pts.length;
+      a += pts[i].x * pts[j].y - pts[j].x * pts[i].y;
+    }
+    return Math.abs(a) / 2;
+  }
+
+  function convexHull(points) {
+    if (points.length < 3) return points;
+    const pts = points.slice().sort((a, b) => (a.x === b.x ? a.y - b.y : a.x - b.x));
+    const cross = (o, a, b) => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+    const lower = [];
+    for (const p of pts) {
+      while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) lower.pop();
+      lower.push(p);
+    }
+    const upper = [];
+    for (let i = pts.length - 1; i >= 0; i--) {
+      const p = pts[i];
+      while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) upper.pop();
+      upper.push(p);
+    }
+    upper.pop();
+    lower.pop();
+    return lower.concat(upper);
+  }
+
+  function simplifyToQuad(hull) {
+    if (hull.length < 4) return null;
+    if (hull.length === 4) return orderCorners(hull);
+    // Pick 4 extreme corners via rotated projections (TL, TR, BR, BL)
+    let tl = hull[0], tr = hull[0], br = hull[0], bl = hull[0];
+    for (const p of hull) {
+      if (p.x + p.y < tl.x + tl.y) tl = p;
+      if (p.x - p.y > tr.x - tr.y) tr = p;
+      if (p.x + p.y > br.x + br.y) br = p;
+      if (p.y - p.x > bl.y - bl.x) bl = p;
+    }
+    const unique = new Set([tl, tr, br, bl]);
+    if (unique.size < 4) return null;
+    return [tl, tr, br, bl];
+  }
+
+  function detectDocument(imgData, w, h) {
+    const d = imgData.data;
+    // Build foreground mask for bright, low-saturation paper (white or cream)
+    // plus compute simple Laplacian sharpness proxy
+    const mask = new Uint8Array(w * h);
+    let sharpSum = 0;
+    let sharpCount = 0;
+    const pts = [];
+
+    for (let y = 2; y < h - 2; y += 2) {
+      for (let x = 2; x < w - 2; x += 2) {
+        const idx = (y * w + x) * 4;
+        const r = d[idx], g = d[idx + 1], b = d[idx + 2];
+        const maxC = Math.max(r, g, b);
+        const minC = Math.min(r, g, b);
+        const sat = maxC > 0 ? (maxC - minC) / maxC : 0;
+        const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+
+        // White or light cream paper: bright & low-to-moderate saturation
+        if (luma > 132 && sat < 0.32) {
+          mask[y * w + x] = 1;
+          pts.push({ x, y });
+        }
+
+        const r2 = d[((y * w + (x + 2)) * 4)];
+        const l2 = 0.299 * r2 + 0.587 * d[((y * w + (x + 2)) * 4) + 1] + 0.114 * d[((y * w + (x + 2)) * 4) + 2];
+        sharpSum += Math.abs(luma - l2);
+        sharpCount++;
+      }
+    }
+
+    const sharpness = sharpCount ? sharpSum / sharpCount : 0;
+    if (pts.length < 40) return { corners: null, sharpness };
+
+    // Filter out isolated noise: require at least 2 neighbors in 4px radius
+    const cleanPts = [];
+    for (const p of pts) {
+      let nb = 0;
+      if (p.x >= 4 && mask[p.y * w + (p.x - 2)]) nb++;
+      if (p.x + 2 < w && mask[p.y * w + (p.x + 2)]) nb++;
+      if (p.y >= 4 && mask[(p.y - 2) * w + p.x]) nb++;
+      if (p.y + 2 < h && mask[(p.y + 2) * w + p.x]) nb++;
+      if (nb >= 3) cleanPts.push(p);
+    }
+    if (cleanPts.length < 30) return { corners: null, sharpness };
+
+    const hull = convexHull(cleanPts);
+    const quad = simplifyToQuad(hull);
+    if (!quad) return { corners: null, sharpness };
+
+    const area = polyArea(quad);
+    const frameArea = w * h;
+    if (area < frameArea * 0.14 || area > frameArea * 0.94) return { corners: null, sharpness };
+
+    // Ensure all 4 corners are inside the frame (not cut off)
+    const padX = w * 0.015, padY = h * 0.015;
+    for (const c of quad) {
+      if (c.x < padX || c.x > w - padX || c.y < padY || c.y > h - padY) {
+        return { corners: null, sharpness };
+      }
+    }
+
+    // Normalize to 0..1
+    return {
+      corners: quad.map((c) => ({ x: c.x / w, y: c.y / h })),
+      sharpness,
+    };
+  }
+
+  function solveLinearSystem(A, b) {
+    const n = b.length;
+    const M = A.map((row, i) => row.concat([b[i]]));
+    for (let i = 0; i < n; i++) {
+      let maxRow = i;
+      for (let k = i + 1; k < n; k++) {
+        if (Math.abs(M[k][i]) > Math.abs(M[maxRow][i])) maxRow = k;
+      }
+      [M[i], M[maxRow]] = [M[maxRow], M[i]];
+      const piv = M[i][i];
+      if (Math.abs(piv) < 1e-10) return null;
+      for (let j = i; j <= n; j++) M[i][j] /= piv;
+      for (let k = 0; k < n; k++) {
+        if (k === i) continue;
+        const f = M[k][i];
+        for (let j = i; j <= n; j++) M[k][j] -= f * M[i][j];
+      }
+    }
+    return M.map((row) => row[n]);
+  }
+
+  function computeHomography(dstPts, srcPts) {
+    // Maps dst(u,v) -> src(x,y) for inverse warping
+    const A = [];
+    const b = [];
+    for (let i = 0; i < 4; i++) {
+      const u = dstPts[i].x, v = dstPts[i].y;
+      const x = srcPts[i].x, y = srcPts[i].y;
+      A.push([u, v, 1, 0, 0, 0, -x * u, -x * v]);
+      b.push(x);
+      A.push([0, 0, 0, u, v, 1, -y * u, -y * v]);
+      b.push(y);
+    }
+    const h = solveLinearSystem(A, b);
+    if (!h) return null;
+    return [h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7], 1];
+  }
+
+  function warpPerspective(srcCanvas, normCorners, mode, rotDeg) {
+    const sw = srcCanvas.width, sh = srcCanvas.height;
+    const srcPts = normCorners.map((c) => ({ x: c.x * sw, y: c.y * sh }));
+
+    const topW = Math.hypot(srcPts[1].x - srcPts[0].x, srcPts[1].y - srcPts[0].y);
+    const botW = Math.hypot(srcPts[2].x - srcPts[3].x, srcPts[2].y - srcPts[3].y);
+    const leftH = Math.hypot(srcPts[3].x - srcPts[0].x, srcPts[3].y - srcPts[0].y);
+    const rightH = Math.hypot(srcPts[2].x - srcPts[1].x, srcPts[2].y - srcPts[1].y);
+
+    let dw = Math.max(200, Math.round(Math.max(topW, botW)));
+    let dh = Math.max(200, Math.round(Math.max(leftH, rightH)));
+    const maxDim = 1600;
+    if (Math.max(dw, dh) > maxDim) {
+      const s = maxDim / Math.max(dw, dh);
+      dw = Math.round(dw * s);
+      dh = Math.round(dh * s);
+    }
+
+    const dstPts = [
+      { x: 0, y: 0 },
+      { x: dw - 1, y: 0 },
+      { x: dw - 1, y: dh - 1 },
+      { x: 0, y: dh - 1 },
+    ];
+    const H = computeHomography(dstPts, srcPts);
+    const sCtx = srcCanvas.getContext("2d");
+    const srcData = sCtx.getImageData(0, 0, sw, sh).data;
+
+    const outCanvas = document.createElement("canvas");
+    outCanvas.width = dw;
+    outCanvas.height = dh;
+    const oCtx = outCanvas.getContext("2d");
+    const outImg = oCtx.createImageData(dw, dh);
+    const od = outImg.data;
+
+    if (H) {
+      for (let y = 0; y < dh; y++) {
+        for (let x = 0; x < dw; x++) {
+          const denom = H[6] * x + H[7] * y + H[8];
+          const sx = (H[0] * x + H[1] * y + H[2]) / denom;
+          const sy = (H[3] * x + H[4] * y + H[5]) / denom;
+          const ix = Math.max(0, Math.min(sw - 1, Math.round(sx)));
+          const iy = Math.max(0, Math.min(sh - 1, Math.round(sy)));
+          const si = (iy * sw + ix) * 4;
+          const di = (y * dw + x) * 4;
+          od[di] = srcData[si];
+          od[di + 1] = srcData[si + 1];
+          od[di + 2] = srcData[si + 2];
+          od[di + 3] = 255;
+        }
+      }
+      oCtx.putImageData(outImg, 0, 0);
+    } else {
+      oCtx.drawImage(srcCanvas, 0, 0, dw, dh);
+    }
+
+    // Apply rotation if requested
+    let finalCanvas = outCanvas;
+    if (rotDeg % 360 !== 0) {
+      const rc = document.createElement("canvas");
+      const swap = rotDeg === 90 || rotDeg === 270;
+      rc.width = swap ? dh : dw;
+      rc.height = swap ? dw : dh;
+      const rCtx = rc.getContext("2d");
+      rCtx.translate(rc.width / 2, rc.height / 2);
+      rCtx.rotate((rotDeg * Math.PI) / 180);
+      rCtx.drawImage(outCanvas, -dw / 2, -dh / 2);
+      finalCanvas = rc;
+    }
+
+    // Apply document enhancement / color mode
+    if (mode === "gray" || mode === "bw") {
+      const fCtx = finalCanvas.getContext("2d");
+      const fImg = fCtx.getImageData(0, 0, finalCanvas.width, finalCanvas.height);
+      const fd = fImg.data;
+      // Estimate local brightness in 16x16 blocks for fast shadow removal
+      const fw = finalCanvas.width, fh = finalCanvas.height;
+      const gw = Math.ceil(fw / 24), gh = Math.ceil(fh / 24);
+      const grid = new Float32Array(gw * gh);
+      const counts = new Uint32Array(gw * gh);
+      for (let y = 0; y < fh; y += 2) {
+        const gy = Math.min(gh - 1, (y / 24) | 0);
+        for (let x = 0; x < fw; x += 2) {
+          const i = (y * fw + x) * 4;
+          const lum = 0.299 * fd[i] + 0.587 * fd[i + 1] + 0.114 * fd[i + 2];
+          const gx = Math.min(gw - 1, (x / 24) | 0);
+          const gi = gy * gw + gx;
+          if (lum > grid[gi]) grid[gi] = lum;
+          counts[gi]++;
+        }
+      }
+
+      for (let y = 0; y < fh; y++) {
+        const gy = Math.min(gh - 1, (y / 24) | 0);
+        for (let x = 0; x < fw; x++) {
+          const i = (y * fw + x) * 4;
+          let lum = 0.299 * fd[i] + 0.587 * fd[i + 1] + 0.114 * fd[i + 2];
+          if (mode === "bw") {
+            const gx = Math.min(gw - 1, (x / 24) | 0);
+            const localWhite = Math.max(80, grid[gy * gw + gx]);
+            let norm = (lum * 255) / localWhite;
+            if (norm > 215) norm = 255;
+            else if (norm < 90) norm = 0;
+            else norm = Math.round(((norm - 90) * 255) / 125);
+            lum = norm;
+          }
+          const v = Math.max(0, Math.min(255, Math.round(lum)));
+          fd[i] = fd[i + 1] = fd[i + 2] = v;
+        }
+      }
+      fCtx.putImageData(fImg, 0, 0);
+    }
+
+    return finalCanvas;
+  }
+
+  function renderPreview() {
+    if (!capturedRawCanvas) return;
+    const prevCanvas = $("liveScanResultCanvas");
+    if (!prevCanvas) return;
+
+    if (editMode) {
+      prevCanvas.width = capturedRawCanvas.width;
+      prevCanvas.height = capturedRawCanvas.height;
+      const ctx = prevCanvas.getContext("2d");
+      ctx.drawImage(capturedRawCanvas, 0, 0);
+      const pts = editCorners.map((c) => ({ x: c.x * prevCanvas.width, y: c.y * prevCanvas.height }));
+      ctx.strokeStyle = "#22c55e";
+      ctx.lineWidth = Math.max(4, prevCanvas.width * 0.005);
+      ctx.fillStyle = "rgba(34, 197, 94, 0.15)";
+      ctx.beginPath();
+      pts.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      const r = Math.max(14, prevCanvas.width * 0.02);
+      pts.forEach((p) => {
+        ctx.fillStyle = "#22c55e";
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = "#fff";
+        ctx.lineWidth = 3;
+        ctx.stroke();
+      });
+      return;
+    }
+
+    const warped = warpPerspective(capturedRawCanvas, editCorners, scanMode, scanRot);
+    prevCanvas.width = warped.width;
+    prevCanvas.height = warped.height;
+    prevCanvas.getContext("2d").drawImage(warped, 0, 0);
+  }
+
+  function captureFrame(detectedCorners) {
+    const video = $("liveScanVideo");
+    if (!video || !video.videoWidth) return;
+    const raw = document.createElement("canvas");
+    raw.width = video.videoWidth;
+    raw.height = video.videoHeight;
+    raw.getContext("2d").drawImage(video, 0, 0);
+    capturedRawCanvas = raw;
+    editCorners = detectedCorners
+      ? detectedCorners.map((c) => ({ x: c.x, y: c.y }))
+      : [{ x: 0.08, y: 0.08 }, { x: 0.92, y: 0.08 }, { x: 0.92, y: 0.92 }, { x: 0.08, y: 0.92 }];
+    scanRot = 0;
+    editMode = false;
+    stopCamera();
+    $("liveCamWrap").style.display = "none";
+    $("liveReviewWrap").style.display = "block";
+    renderPreview();
+  }
+
+  function drawOverlay(corners, progress) {
+    const overlay = $("liveScanOverlay");
+    const video = $("liveScanVideo");
+    if (!overlay || !video || !video.videoWidth) return;
+    if (overlay.width !== video.videoWidth || overlay.height !== video.videoHeight) {
+      overlay.width = video.videoWidth;
+      overlay.height = video.videoHeight;
+    }
+    const ctx = overlay.getContext("2d");
+    ctx.clearRect(0, 0, overlay.width, overlay.height);
+    if (!corners) return;
+
+    const pts = corners.map((c) => ({ x: c.x * overlay.width, y: c.y * overlay.height }));
+    ctx.fillStyle = progress > 0.5 ? "rgba(34, 197, 94, 0.22)" : "rgba(34, 197, 94, 0.12)";
+    ctx.strokeStyle = "#22c55e";
+    ctx.lineWidth = Math.max(4, overlay.width * 0.005);
+    ctx.beginPath();
+    pts.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    pts.forEach((p) => {
+      ctx.fillStyle = "#22c55e";
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, Math.max(8, overlay.width * 0.01), 0, Math.PI * 2);
+      ctx.fill();
+    });
+  }
+
+  function loop() {
+    const video = $("liveScanVideo");
+    if (!stream || !video || video.readyState < 2) {
+      rafId = requestAnimationFrame(loop);
+      return;
+    }
+    const vw = video.videoWidth, vh = video.videoHeight;
+    const ah = Math.max(120, Math.round((AN_W * vh) / vw));
+    const an = loop._c || (loop._c = document.createElement("canvas"));
+    if (an.width !== AN_W || an.height !== ah) { an.width = AN_W; an.height = ah; }
+    const actx = an.getContext("2d", { willReadFrequently: true });
+    actx.drawImage(video, 0, 0, AN_W, ah);
+    const { corners, sharpness } = detectDocument(actx.getImageData(0, 0, AN_W, ah), AN_W, ah);
+
+    if (corners && sharpness >= 4.0) {
+      let moved = 1;
+      if (lastCorners) {
+        moved = Math.max(...corners.map((c, i) => Math.hypot(c.x - lastCorners[i].x, c.y - lastCorners[i].y)));
+      }
+      lastCorners = corners;
+      if (moved < 0.03) {
+        stableCount++;
+      } else {
+        stableCount = Math.max(0, stableCount - 2);
+      }
+      const prog = Math.min(1, stableCount / 14);
+      drawOverlay(corners, prog);
+      setStatus(autoCapture ? `Dokument erkannt – bitte ruhig halten (${Math.round(prog * 100)}%)` : "Dokument erkannt – Auslöser drücken", "ok");
+      if (autoCapture && stableCount >= 14) {
+        stableCount = 0;
+        captureFrame(corners);
+        return;
+      }
+    } else {
+      stableCount = 0;
+      lastCorners = null;
+      drawOverlay(null, 0);
+      setStatus("Dokument ins Bild halten (helle Fläche auf dunklem Untergrund)", "neutral");
+    }
+
+    rafId = requestAnimationFrame(loop);
+  }
+
+  async function startCamera() {
+    stopCamera();
+    $("liveReviewWrap").style.display = "none";
+    $("liveCamWrap").style.display = "block";
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setStatus("Live-Kamera erfordert HTTPS oder localhost. Nutze alternativ den Datei-Upload unten.", "err");
+      return;
+    }
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+        audio: false,
+      });
+      const v = $("liveScanVideo");
+      v.srcObject = stream;
+      await v.play();
+      stableCount = 0;
+      lastCorners = null;
+      setStatus("Kamera aktiv – Dokument ins Bild halten", "neutral");
+      rafId = requestAnimationFrame(loop);
+    } catch (err) {
+      setStatus("Kamerazugriff fehlgeschlagen: " + (err.message || err.name), "err");
+    }
+  }
+
+  function stopCamera() {
+    if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
+    if (stream) { stream.getTracks().forEach((t) => t.stop()); stream = null; }
+  }
+
+  function renderPagesStrip() {
+    const strip = $("liveScanPages");
+    if (!strip) return;
+    strip.innerHTML = "";
+    $("liveScanExportBtns").style.display = scannedPages.length ? "flex" : "none";
+    scannedPages.forEach((pg, idx) => {
+      const card = document.createElement("div");
+      card.style.cssText = "position:relative;border:1px solid var(--border);border-radius:10px;overflow:hidden;width:90px;background:#fff;";
+      card.innerHTML = `<img src="${pg.dataUrl}" style="width:100%;height:115px;object-fit:cover;display:block;"><button type="button" class="mini-btn" style="position:absolute;top:4px;right:4px;padding:2px 6px;">✕</button><div style="font-size:11px;text-align:center;padding:3px;color:#0f172a;font-weight:600;">Seite ${idx + 1}</div>`;
+      card.querySelector("button").onclick = () => { scannedPages.splice(idx, 1); renderPagesStrip(); };
+      strip.appendChild(card);
+    });
+  }
+
+  async function acceptCurrentScan() {
+    if (editMode) { editMode = false; renderPreview(); }
+    const canvas = $("liveScanResultCanvas");
+    const dataUrl = canvas.toDataURL("image/jpeg", 0.92);
+    const blob = await new Promise((res) => canvas.toBlob(res, "image/jpeg", 0.92));
+    scannedPages.push({ dataUrl, blob });
+    renderPagesStrip();
+    $("liveReviewWrap").style.display = "none";
+    $("liveCamWrap").style.display = "block";
+    startCamera();
+  }
+
+  async function submitScannedPages(action) {
+    if (!scannedPages.length) return;
+    const fd = new FormData();
+    scannedPages.forEach((pg, i) => fd.append("file_" + i, pg.blob, `scan_${i + 1}.jpg`));
+    fd.append("autocrop", "0");
+    fd.append("enhance", "0");
+    fd.append("bw", "0");
+    fd.append("action", action);
+
+    const r = await fetch("/scan/process", { method: "POST", body: fd });
+    if (action === "download") {
+      if (!r.ok) return;
+      const b = await r.blob();
+      const u = URL.createObjectURL(b);
+      const a = document.createElement("a"); a.href = u; a.download = "printhub_scan.pdf"; a.click();
+      URL.revokeObjectURL(u);
+    } else {
+      const d = await r.json();
+      if (window.toast) window.toast(d.ok ? "✅ Scan gedruckt!" : ("❌ " + (d.error || "Fehler")), d.ok);
+      if (d.ok && window.loadDashboardAndJobs) window.loadDashboardAndJobs();
+    }
+  }
+
+  function initCornerDrag() {
+    const c = $("liveScanResultCanvas");
+    if (!c) return;
+    const getPos = (e) => {
+      const rect = c.getBoundingClientRect();
+      const pt = e.touches ? e.touches[0] : e;
+      return {
+        x: Math.max(0.01, Math.min(0.99, (pt.clientX - rect.left) / rect.width)),
+        y: Math.max(0.01, Math.min(0.99, (pt.clientY - rect.top) / rect.height)),
+      };
+    };
+    const down = (e) => {
+      if (!editMode || !editCorners) return;
+      const p = getPos(e);
+      let best = -1, bestD = 0.08;
+      editCorners.forEach((pt, i) => {
+        const d = Math.hypot(pt.x - p.x, pt.y - p.y);
+        if (d < bestD) { bestD = d; best = i; }
+      });
+      dragIdx = best;
+      if (dragIdx !== -1) e.preventDefault();
+    };
+    const move = (e) => {
+      if (!editMode || dragIdx === -1) return;
+      e.preventDefault();
+      editCorners[dragIdx] = getPos(e);
+      renderPreview();
+    };
+    const up = () => { dragIdx = -1; };
+    c.addEventListener("mousedown", down); c.addEventListener("touchstart", down, { passive: false });
+    window.addEventListener("mousemove", move); window.addEventListener("touchmove", move, { passive: false });
+    window.addEventListener("mouseup", up); window.addEventListener("touchend", up);
+  }
+
+  window.PrintHubScanner = {
+    start: startCamera,
+    stop: stopCamera,
+    init() {
+      initCornerDrag();
+      $("liveAutoChk")?.addEventListener("change", (e) => { autoCapture = e.target.checked; stableCount = 0; });
+      $("liveShutterBtn")?.addEventListener("click", () => captureFrame(lastCorners));
+      $("liveRetakeBtn")?.addEventListener("click", startCamera);
+      $("liveEditCornersBtn")?.addEventListener("click", () => { editMode = !editMode; renderPreview(); });
+      $("liveRotateBtn")?.addEventListener("click", () => { scanRot = (scanRot + 90) % 360; editMode = false; renderPreview(); });
+      $("liveColorMode")?.addEventListener("change", (e) => { scanMode = e.target.value; editMode = false; renderPreview(); });
+      $("liveAcceptBtn")?.addEventListener("click", acceptCurrentScan);
+      $("liveScanDlBtn")?.addEventListener("click", () => submitScannedPages("download"));
+      $("liveScanPrintBtn")?.addEventListener("click", () => submitScannedPages("print"));
+    },
+  };
+})();

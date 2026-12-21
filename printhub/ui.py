@@ -227,7 +227,7 @@ HTML = """<!doctype html>
     <nav class="sb-nav" id="sbNav">
       <button class="nav-item active" data-view="dashboard"><span class="nav-left"><span>🏠</span><span data-i18n="nav_dash">Dashboard</span></span></button>
       <button class="nav-item" data-view="print"><span class="nav-left"><span>🖨️</span><span data-i18n="nav_print">Drucken</span></span></button>
-      <button class="nav-item" data-view="scan"><span class="nav-left"><span>📷</span><span data-i18n="nav_scan">Kamera-Scan</span></span></button>
+      <button class="nav-item" data-view="scan"><span class="nav-left"><span>📷</span><span data-i18n="nav_scan">Dokument scannen</span></span></button>
       <button class="nav-item" data-view="queue"><span class="nav-left"><span>⏳</span><span data-i18n="nav_queue">Druckwarteschlange</span></span><span class="nav-badge" id="queueBadge">0</span></button>
       <button class="nav-item" data-view="history"><span class="nav-left"><span>🕒</span><span data-i18n="nav_hist">Druckhistorie</span></span></button>
       <button class="nav-item" data-view="profiles"><span class="nav-left"><span>📋</span><span data-i18n="nav_prof">Druckprofile</span></span></button>
@@ -422,9 +422,59 @@ HTML = """<!doctype html>
       <!-- 3. SCANNER -->
       <section class="view" id="view-scan">
         <div class="card">
-          <div class="card-head"><div class="card-title">📷 Dokumenten-Scanner (Paperless-Modus)</div></div>
+          <div class="card-head">
+            <div class="card-title">📷 Smart Document Scanner (Live)</div>
+            <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer;">
+              <input type="checkbox" id="liveAutoChk" checked> <span>Auto-Aufnahme</span>
+            </label>
+          </div>
+
+          <div id="liveCamWrap">
+            <div style="position:relative;border-radius:14px;overflow:hidden;background:#090d16;min-height:260px;max-height:62vh;">
+              <video id="liveScanVideo" playsinline muted style="width:100%;max-height:62vh;object-fit:cover;display:block;"></video>
+              <canvas id="liveScanOverlay" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none;"></canvas>
+              <div id="liveScanStatus" style="position:absolute;left:12px;right:12px;top:12px;padding:8px 12px;border-radius:10px;background:rgba(15,23,42,0.78);color:#fff;font-size:12.5px;font-weight:600;text-align:center;backdrop-filter:blur(6px);">Kamera wird gestartet...</div>
+            </div>
+            <div style="display:flex;justify-content:center;gap:12px;margin-top:12px;">
+              <button type="button" class="btn btn-primary" id="liveShutterBtn" style="padding:12px 24px;border-radius:999px;">📸 Manuell aufnehmen</button>
+            </div>
+          </div>
+
+          <div id="liveReviewWrap" style="display:none;">
+            <div style="border-radius:12px;overflow:hidden;border:1px solid var(--border);background:#0f172a;text-align:center;">
+              <canvas id="liveScanResultCanvas" style="max-width:100%;max-height:58vh;display:block;margin:0 auto;touch-action:none;"></canvas>
+            </div>
+            <div class="form-grid" style="margin-top:10px;">
+              <div class="field">
+                <label>Farbmodus</label>
+                <select id="liveColorMode">
+                  <option value="bw">Schwarz-Weiß (Dokument)</option>
+                  <option value="gray">Graustufen</option>
+                  <option value="color">Originalfarbe</option>
+                </select>
+              </div>
+              <div class="field" style="display:flex;align-items:flex-end;gap:8px;">
+                <button type="button" class="btn btn-secondary" id="liveEditCornersBtn" style="flex:1;">📐 Ecken</button>
+                <button type="button" class="btn btn-secondary" id="liveRotateBtn" style="flex:1;">↻ Drehen</button>
+              </div>
+            </div>
+            <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:12px;">
+              <button type="button" class="btn btn-primary" id="liveAcceptBtn" style="flex:1;">✅ Scan übernehmen (+ Seite)</button>
+              <button type="button" class="btn btn-secondary" id="liveRetakeBtn">🔄 Erneut</button>
+            </div>
+          </div>
+
+          <div id="liveScanPages" style="display:flex;gap:10px;flex-wrap:wrap;margin-top:14px;"></div>
+          <div id="liveScanExportBtns" style="display:none;gap:10px;flex-wrap:wrap;margin-top:12px;">
+            <button type="button" class="btn btn-primary" id="liveScanPrintBtn">🖨️ Direkt drucken</button>
+            <button type="button" class="btn btn-secondary" id="liveScanDlBtn">⬇️ Als PDF speichern</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><div class="card-title">📁 Alternative: Foto / Datei hochladen</div></div>
           <label class="file-btn" for="scanInput">
-            <span>📷 Dokument fotografieren oder Bilder wählen</span>
+            <span>📷 Foto auswählen oder Kamera-App öffnen</span>
             <small id="scanFname">Automatische Dokumentenerkennung, Schatten-Entfernung & Zuschnitt</small>
           </label>
           <input id="scanInput" type="file" accept="image/*,.pdf" capture="environment" multiple>
@@ -435,7 +485,7 @@ HTML = """<!doctype html>
           </div>
         </div>
         <div class="card preview-box" id="scanPrevCard" style="display:none">
-          <div class="card-head"><div class="card-title">Scan-Vorschau</div><span id="scanPageCount"></span></div>
+          <div class="card-head"><div class="card-title">Vorschau (Upload)</div><span id="scanPageCount"></span></div>
           <img id="scanPrevImg" alt="Scan preview">
         </div>
         <div style="display:flex;gap:10px;flex-wrap:wrap;">
@@ -705,7 +755,7 @@ sbBackdrop.onclick = closeMenu;
 const VIEW_TITLES = {
   dashboard: ["Willkommen bei PrintHub!", "Deine zentrale Drucklösung – lokal, sicher und flexibel."],
   print: ["Drucken", "Versandetiketten, Thermodruck und A4-Dokumente."],
-  scan: ["Kamera-Scan", "Dokumente fotografieren, automatisch zuschneiden & drucken."],
+  scan: ["Dokument scannen", "Live-Kantenerkennung, Perspektivkorrektur & Multi-Seiten-PDF."],
   queue: ["Druckwarteschlange", "Aktive CUPS-Aufträge und laufende Jobs."],
   history: ["Druckhistorie", "Vergangene Druckaufträge, Downloads & Wiederholen."],
   profiles: ["Druckprofile", "Gespeicherte Vorlagen für Etiketten und Dokumente."],
@@ -723,6 +773,8 @@ function showView(v, sub) {
   document.getElementById("pageTitle").textContent = t;
   document.getElementById("pageSub").textContent = s;
   closeMenu();
+  if (v === "scan") window.PrintHubScanner?.start();
+  else window.PrintHubScanner?.stop();
   if (v === "print" && sub === "doc") switchPrintSub("doc");
   if (v === "print" && sub === "labels") switchPrintSub("labels");
   if (v === "queue" || v === "history" || v === "dashboard") loadDashboardAndJobs();
@@ -1338,6 +1390,8 @@ loadState();
 loadPrinters();
 loadDashboardAndJobs();
 </script>
+<script src="/static/scanner-live.js"></script>
+<script>window.PrintHubScanner?.init();</script>
 </body>
 </html>"""
 
