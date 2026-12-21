@@ -192,6 +192,42 @@
     });
   }
 
+  function hasBoundaryContrast(gray, w, h, quad) {
+    // Reject any quad that cuts through the middle of the paper (e.g. clipped top edge).
+    // Along all 4 edges, inside pixels should average brighter than outside pixels.
+    const cx = (quad[0].x + quad[1].x + quad[2].x + quad[3].x) / 4;
+    const cy = (quad[0].y + quad[1].y + quad[2].y + quad[3].y) / 4;
+    const step = Math.max(4, Math.round(Math.min(w, h) * 0.03));
+    let strongEdges = 0;
+    for (let e = 0; e < 4; e++) {
+      const a = quad[e], b = quad[(e + 1) % 4];
+      const ex = b.x - a.x, ey = b.y - a.y;
+      const elen = Math.hypot(ex, ey) || 1;
+      // Outward normal away from quad centroid
+      let nx = -ey / elen, ny = ex / elen;
+      const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+      if (nx * (mx - cx) + ny * (my - cy) < 0) { nx = -nx; ny = -ny; }
+
+      let inSum = 0, outSum = 0, cnt = 0;
+      for (let k = 1; k <= 7; k++) {
+        const t = k / 8;
+        const px = a.x + ex * t, py = a.y + ey * t;
+        const ix = Math.round(px - nx * step), iy = Math.round(py - ny * step);
+        const ox = Math.round(px + nx * step), oy = Math.round(py + ny * step);
+        if (ix >= 0 && ix < w && iy >= 0 && iy < h && ox >= 0 && ox < w && oy >= 0 && oy < h) {
+          inSum += gray[iy * w + ix];
+          outSum += gray[oy * w + ox];
+          cnt++;
+        }
+      }
+      if (!cnt) return false;
+      const diff = (inSum - outSum) / cnt;
+      if (diff >= 10) strongEdges++;
+      else if (diff < 2) return false; // Clearly inside white paper -> clipped!
+    }
+    return strongEdges >= 3;
+  }
+
   function detectDocument(imgData, w, h) {
     const d = imgData.data;
     const n = w * h;
@@ -283,10 +319,15 @@
       }
     }
 
-    // Small outward padding (~1.2%) so top edges/headers are never clipped
+    // Verify all 4 edges sit on a real paper-to-background boundary (prevents clipped tops)
+    if (!hasBoundaryContrast(gray, w, h, quad)) {
+      return { corners: null, sharpness };
+    }
+
+    // Small outward padding (~1.5%) so top edges/headers are never clipped
     const normQuad = quad.map((c) => ({ x: c.x / w, y: c.y / h }));
     return {
-      corners: expandQuad(normQuad, 0.012),
+      corners: expandQuad(normQuad, 0.015),
       sharpness,
     };
   }
@@ -410,8 +451,8 @@
       finalCanvas = rc;
     }
 
-    // Apply document enhancement / color mode via 2D Integral Image (Bradley/Sauvola adaptive threshold)
-    if (mode === "gray" || mode === "bw") {
+    // Apply document enhancement / color mode via 2D Integral Image (pdf_enhancer / CamScanner style)
+    if (mode === "gray" || mode === "bw" || mode === "magic") {
       const fCtx = finalCanvas.getContext("2d");
       const fImg = fCtx.getImageData(0, 0, finalCanvas.width, finalCanvas.height);
       const fd = fImg.data;
@@ -432,7 +473,7 @@
         }
       }
 
-      const rad = mode === "bw" ? Math.max(15, Math.round(fw * 0.022)) : Math.max(25, Math.round(fw * 0.04));
+      const rad = mode === "bw" ? Math.max(15, Math.round(fw * 0.022)) : Math.max(28, Math.round(fw * 0.045));
       const stride = fw + 1;
       for (let y = 0; y < fh; y++) {
         const y0 = Math.max(0, y - rad), y1 = Math.min(fh - 1, y + rad);
@@ -445,23 +486,34 @@
             + intImg[y0 * stride + x0];
           const localMean = sum / count;
           const lum = lumArr[y * fw + x];
-          let outVal;
-          if (mode === "bw") {
-            const ratio = lum / Math.max(30, localMean);
-            if (ratio >= 0.94 || (lum > 185 && ratio >= 0.88)) {
-              outVal = 255;
-            } else if (ratio <= 0.78) {
-              outVal = 0;
-            } else {
-              outVal = Math.round(((ratio - 0.78) / 0.16) * 255);
+          const i = (y * fw + x) * 4;
+          if (mode === "magic") {
+            // Magic Color: whiten uneven paper background while keeping logos/stamps vivid
+            const gain = 248 / Math.max(60, localMean);
+            for (let c = 0; c < 3; c++) {
+              let v = fd[i + c] * gain;
+              if (v > 232 && lum / Math.max(40, localMean) > 0.92) v = 255;
+              else if (v < 45) v = v * 0.7;
+              fd[i + c] = Math.max(0, Math.min(255, Math.round(v)));
             }
           } else {
-            // Smooth shadow flattening for grayscale
-            const norm = (lum * 235) / Math.max(45, localMean);
-            outVal = Math.max(0, Math.min(255, Math.round(norm)));
+            let outVal;
+            if (mode === "bw") {
+              const ratio = lum / Math.max(30, localMean);
+              if (ratio >= 0.93 || (lum > 180 && ratio >= 0.87)) {
+                outVal = 255;
+              } else if (ratio <= 0.81) {
+                outVal = 0;
+              } else {
+                outVal = Math.round(((ratio - 0.81) / 0.12) * 255);
+              }
+            } else {
+              // Smooth shadow flattening for grayscale
+              const norm = (lum * 240) / Math.max(45, localMean);
+              outVal = Math.max(0, Math.min(255, Math.round(norm)));
+            }
+            fd[i] = fd[i + 1] = fd[i + 2] = outVal;
           }
-          const i = (y * fw + x) * 4;
-          fd[i] = fd[i + 1] = fd[i + 2] = outVal;
         }
       }
       fCtx.putImageData(fImg, 0, 0);

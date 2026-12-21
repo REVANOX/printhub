@@ -287,6 +287,7 @@ HTML = """<!doctype html>
                 <label>Farbmodus</label>
                 <select id="liveColorMode">
                   <option value="bw">Schwarz-Weiß (Dokument)</option>
+                  <option value="magic">Magic Color (Weiß + Farbe)</option>
                   <option value="gray">Graustufen</option>
                   <option value="color">Originalfarbe</option>
                 </select>
