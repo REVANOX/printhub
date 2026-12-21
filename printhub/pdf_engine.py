@@ -6,7 +6,7 @@ import os
 import fitz  # PyMuPDF
 from PIL import Image, ImageChops, ImageDraw, ImageOps
 
-from printhub.config import LAYOUTS, MARGIN, MAX_IMAGE_PIXELS, get_max_pdf_pages
+from printhub.config import MAX_IMAGE_PIXELS, get_max_pdf_pages, mm_to_px, resolve_layout
 from printhub.security import clean_text
 
 Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
@@ -112,29 +112,34 @@ def render_label_image(
 def compose_batch(form, files, preview_only: bool = False):
     try:
         meta = json.loads(form.get("meta", "[]"))
-        if not isinstance(meta, list) or len(meta) > 8:
+        if not isinstance(meta, list) or len(meta) > 36:
             raise ValueError("Invalid metadata")
     except Exception:
         raise ValueError("Invalid metadata")
 
     layout_key = form.get("layout", "2x2")
-    if layout_key not in LAYOUTS:
-        layout_key = "2x2"
-    lay = LAYOUTS[layout_key]
+    custom_w_mm = float(form.get("custom_w_mm", 0) or 0)
+    custom_h_mm = float(form.get("custom_h_mm", 0) or 0)
+    cols = int(form.get("cols", 1) or 1)
+    rows = int(form.get("rows", 1) or 1)
+    orientation = form.get("orientation", "portrait")
+    lay = resolve_layout(layout_key, custom_w_mm, custom_h_mm, cols, rows, orientation)
 
     bw = form.get("bw", "1") == "1"
     contrast = form.get("contrast", "1") == "1"
     autocrop = form.get("autocrop", "1") == "1"
-    scale_pct = max(60, min(100, int(form.get("scale", 98)))) / 100.0
+    scale_pct = max(50, min(100, int(form.get("scale", 98)))) / 100.0
+    margin_mm = max(0.0, min(25.0, float(form.get("margin_mm", 4.0) or 4.0)))
 
     dpi = 150 if preview_only else 300
-    cw = lay["w"] // 2 if preview_only else lay["w"]
-    ch = lay["h"] // 2 if preview_only else lay["h"]
-    margin = MARGIN // 2 if preview_only else MARGIN
+    cw = max(1, lay["w"] // 2) if preview_only else lay["w"]
+    ch = max(1, lay["h"] // 2) if preview_only else lay["h"]
+    margin = mm_to_px(margin_mm, dpi=dpi)
 
     canvas = Image.new("RGB", (cw, ch), (255, 255, 255))
     qw, qh = cw // lay["cols"], ch // lay["rows"]
-    max_w, max_h = int((qw - 2 * margin) * scale_pct), int((qh - 2 * margin) * scale_pct)
+    max_w = max(10, int((qw - 2 * margin) * scale_pct))
+    max_h = max(10, int((qh - 2 * margin) * scale_pct))
 
     slots_used, names = [], []
     max_slot = lay["cols"] * lay["rows"]

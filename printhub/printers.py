@@ -64,11 +64,12 @@ def discover_printers():
 
 def query_printer_status(printer: dict):
     if not printer:
-        return {"ok": False, "state": "none", "label": "No printer", "inks": []}
+        return {"ok": False, "online": False, "state": "none", "label": "No printer", "inks": [], "paper": "unknown"}
     ok = False
-    state = "unknown"
+    state = "offline"
     label = printer["name"]
     inks = []
+    paper = "ok"
     try:
         res = subprocess.run(["ipptool", "-tv", printer["uri"], "get-printer-attributes.test"], capture_output=True, text=True, timeout=4)
         txt = res.stdout
@@ -78,6 +79,14 @@ def query_printer_status(printer: dict):
             ok, state = True, "printing"
         elif "printer-state (enum) = stopped" in txt:
             ok, state, label = False, "stopped", "Stopped"
+
+        reasons_m = re.search(r"printer-state-reasons.*?=\s*(.+)", txt)
+        if reasons_m:
+            reasons = reasons_m.group(1).lower()
+            if "media-empty" in reasons:
+                paper = "empty"
+            elif "media-low" in reasons:
+                paper = "low"
 
         m_names = re.search(r"marker-names.*?=\s*(.+)", txt)
         m_colors = re.search(r"marker-colors.*?=\s*(.+)", txt)
@@ -90,4 +99,14 @@ def query_printer_status(printer: dict):
                 inks.append({"name": n[:8], "color": "#cbd5e1" if c == "#000000" else c, "level": max(0, min(100, l))})
     except Exception:
         pass
-    return {"ok": ok, "state": state, "label": label, "inks": inks}
+    return {
+        "id": printer.get("id"),
+        "name": printer.get("name"),
+        "type": printer.get("type", "standard"),
+        "ok": ok,
+        "online": ok,
+        "state": state,
+        "label": label,
+        "inks": inks,
+        "paper": paper,
+    }

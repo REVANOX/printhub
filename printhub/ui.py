@@ -218,8 +218,27 @@ HTML = """<!doctype html>
           <option value="2x2" data-i18n="lay_2x2">A4 · 4er-Bogen (2×2 A6)</option>
           <option value="1x2" data-i18n="lay_1x2">A4 · 2er-Bogen (1×2 A5)</option>
           <option value="2x4" data-i18n="lay_2x4">A4 · 8er-Bogen (2×4 A7)</option>
+          <option value="1x1_a4">A4 · 1×1 (210×297 mm)</option>
+          <option value="1x1_a5">A5 · 1×1 (148×210 mm)</option>
           <option value="1x1_a6" data-i18n="lay_a6">A6 · Direkt (105×148 mm)</option>
+          <option value="1x1_a7">A7 · 1×1 (74×105 mm)</option>
+          <option value="100x150">Thermo · 100×150 mm (4×6")</option>
+          <option value="100x100">Thermo · 100×100 mm</option>
+          <option value="102x152">Thermo · 102×152 mm (4×6" US)</option>
+          <option value="80x100">Thermo · 80×100 mm</option>
+          <option value="custom">Custom (mm)</option>
         </select>
+      </div>
+      <div class="form-grid" id="customFormatRow" style="display:none;margin-bottom:8px;">
+        <div class="field"><label>Breite (mm)</label><input type="number" id="customW" min="20" max="500" value="100"></div>
+        <div class="field"><label>Höhe (mm)</label><input type="number" id="customH" min="20" max="500" value="150"></div>
+      </div>
+      <div class="sec-head" style="margin-top:6px;">
+        <span>Druckprofil</span>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <select id="profileSel" style="width:auto;padding:4px 8px;font-size:12px;"><option value="">— Profil wählen —</option></select>
+          <button type="button" class="mini-btn" id="saveProfileBtn">💾</button>
+        </div>
       </div>
       <div class="sec-head" style="margin-top:4px;">
         <span data-i18n="sheet_status">Aktueller Bogen (antippen = frei/belegt)</span>
@@ -242,12 +261,16 @@ HTML = """<!doctype html>
       </div>
 
       <div class="form-grid" style="margin-top:12px;">
-        <div class="field" style="grid-column: span 2;">
+        <div class="field">
           <label data-i18n="color_mode">Farbmodus</label>
           <select id="labelColorMode">
             <option value="bw" data-i18n="mode_bw">Schwarzweiß</option>
             <option value="color" data-i18n="mode_color">Farbe</option>
           </select>
+        </div>
+        <div class="field">
+          <label>Rand (mm)</label>
+          <input type="number" id="marginMm" min="0" max="25" step="0.5" value="4">
         </div>
       </div>
 
@@ -450,7 +473,15 @@ const LAYOUT_META = {
   "2x2": { cols: 2, count: 4, dim: "210 × 297 mm", names: { de: ["1 · Oben Links","2 · Oben Rechts","3 · Unten Links","4 · Unten Rechts"], en: ["1 · Top Left","2 · Top Right","3 · Bottom Left","4 · Bottom Right"] } },
   "1x2": { cols: 1, count: 2, dim: "210 × 297 mm", names: { de: ["1 · Oben","2 · Unten"], en: ["1 · Top","2 · Bottom"] } },
   "2x4": { cols: 2, count: 8, dim: "210 × 297 mm", names: { de: ["1","2","3","4","5","6","7","8"], en: ["1","2","3","4","5","6","7","8"] } },
+  "1x1_a4": { cols: 1, count: 1, dim: "210 × 297 mm", names: { de: ["1 · Vollseite A4"], en: ["1 · Full A4"] } },
+  "1x1_a5": { cols: 1, count: 1, dim: "148 × 210 mm", names: { de: ["1 · Vollbild A5"], en: ["1 · Full A5"] } },
   "1x1_a6": { cols: 1, count: 1, dim: "105 × 148 mm", names: { de: ["1 · Vollbild A6"], en: ["1 · Full A6"] } },
+  "1x1_a7": { cols: 1, count: 1, dim: "74 × 105 mm", names: { de: ["1 · Vollbild A7"], en: ["1 · Full A7"] } },
+  "100x150": { cols: 1, count: 1, dim: "100 × 150 mm", names: { de: ["1 · Thermo 100×150"], en: ["1 · Thermal 100×150"] } },
+  "100x100": { cols: 1, count: 1, dim: "100 × 100 mm", names: { de: ["1 · Thermo 100×100"], en: ["1 · Thermal 100×100"] } },
+  "102x152": { cols: 1, count: 1, dim: "102 × 152 mm", names: { de: ["1 · Thermo 102×152"], en: ["1 · Thermal 102×152"] } },
+  "80x100": { cols: 1, count: 1, dim: "80 × 100 mm", names: { de: ["1 · Thermo 80×100"], en: ["1 · Thermal 80×100"] } },
+  "custom": { cols: 1, count: 1, dim: "Custom mm", names: { de: ["1 · Custom"], en: ["1 · Custom"] } },
 };
 
 let currentLayout = localStorage.getItem("ph_layout") || "2x2";
@@ -632,12 +663,17 @@ layoutSel.value = currentLayout;
 layoutSel.addEventListener("change", async () => {
   currentLayout = layoutSel.value;
   localStorage.setItem("ph_layout", currentLayout);
-  document.getElementById("prevDim").textContent = LAYOUT_META[currentLayout].dim;
+  document.getElementById("customFormatRow").style.display = currentLayout === "custom" ? "grid" : "none";
+  document.getElementById("prevDim").textContent = currentLayout === "custom"
+    ? (document.getElementById("customW").value + " × " + document.getElementById("customH").value + " mm")
+    : LAYOUT_META[currentLayout].dim;
   await loadState();
   items.forEach((it) => { it.slot = Math.min(it.slot, LAYOUT_META[currentLayout].count); });
   renderItems();
   schedulePreview();
 });
+document.getElementById("customFormatRow").style.display = currentLayout === "custom" ? "grid" : "none";
+["customW", "customH", "marginMm"].forEach(id => document.getElementById(id).addEventListener("change", schedulePreview));
 
 async function loadState() {
   const r = await fetch("/state?layout=" + encodeURIComponent(currentLayout));
@@ -809,6 +845,9 @@ function buildLabelForm() {
   items.forEach((it, idx) => { fd.append("file_" + idx, it.file); meta.push({ idx, slot: it.slot, page: it.page, rot: it.rot, name: it.name }); });
   fd.append("meta", JSON.stringify(meta));
   fd.append("layout", currentLayout);
+  fd.append("custom_w_mm", document.getElementById("customW").value || "100");
+  fd.append("custom_h_mm", document.getElementById("customH").value || "150");
+  fd.append("margin_mm", document.getElementById("marginMm").value || "4");
   fd.append("bw", document.getElementById("labelColorMode").value === "bw" ? "1" : "0");
   fd.append("contrast", document.getElementById("contrast").checked ? "1" : "0");
   fd.append("autocrop", document.getElementById("autocrop").checked ? "1" : "0");
@@ -893,13 +932,72 @@ document.getElementById("docPrintBtn").addEventListener("click", async () => {
   finally { btn.disabled = !docFile; btn.textContent = t("btn_print_doc"); }
 });
 
+async function loadProfiles() {
+  try {
+    const r = await fetch("/profiles");
+    const d = await r.json();
+    const sel = document.getElementById("profileSel");
+    const list = d.profiles || [];
+    sel.innerHTML = '<option value="">— Profil wählen —</option>';
+    list.forEach(p => {
+      const o = document.createElement("option");
+      o.value = p.id; o.textContent = p.name;
+      o.dataset.prof = JSON.stringify(p);
+      sel.appendChild(o);
+    });
+  } catch {}
+}
+
+document.getElementById("profileSel").addEventListener("change", async (e) => {
+  const opt = e.target.selectedOptions[0];
+  if (!opt || !opt.dataset.prof) return;
+  const p = JSON.parse(opt.dataset.prof);
+  if (p.layout && LAYOUT_META[p.layout]) {
+    currentLayout = p.layout;
+    layoutSel.value = currentLayout;
+    localStorage.setItem("ph_layout", currentLayout);
+    document.getElementById("customFormatRow").style.display = currentLayout === "custom" ? "grid" : "none";
+  }
+  if (p.custom_w_mm) document.getElementById("customW").value = p.custom_w_mm;
+  if (p.custom_h_mm) document.getElementById("customH").value = p.custom_h_mm;
+  if (p.margin_mm !== undefined) document.getElementById("marginMm").value = p.margin_mm;
+  if (p.scale) { document.getElementById("scale").value = p.scale; document.getElementById("scaleVal").textContent = p.scale + "%"; }
+  document.getElementById("labelColorMode").value = p.bw ? "bw" : "color";
+  document.getElementById("contrast").checked = !!p.contrast;
+  document.getElementById("autocrop").checked = !!p.autocrop;
+  await loadState();
+  schedulePreview();
+  toast("✅ Profil: " + p.name);
+});
+
+document.getElementById("saveProfileBtn").addEventListener("click", async () => {
+  const name = prompt("Name für das Druckprofil:");
+  if (!name) return;
+  const r = await fetch("/profiles", {
+    method: "POST", headers: {"Content-Type":"application/json"},
+    body: JSON.stringify({
+      name,
+      layout: currentLayout,
+      custom_w_mm: parseFloat(document.getElementById("customW").value || "0"),
+      custom_h_mm: parseFloat(document.getElementById("customH").value || "0"),
+      margin_mm: parseFloat(document.getElementById("marginMm").value || "4"),
+      scale: parseInt(document.getElementById("scale").value || "98", 10),
+      bw: document.getElementById("labelColorMode").value === "bw",
+      contrast: document.getElementById("contrast").checked,
+      autocrop: document.getElementById("autocrop").checked,
+    })
+  });
+  if ((await r.json()).ok) { await loadProfiles(); toast("✅ Profil gespeichert"); }
+});
+
 async function loadHistory() {
   const box = document.getElementById("histList");
   try {
-    const r = await fetch("/history");
+    const r = await fetch("/jobs");
     const d = await r.json();
-    const list = d.history || [];
-    if (!list.length) {
+    const list = d.jobs || [];
+    const queue = d.queue || [];
+    if (!list.length && !queue.length) {
       box.innerHTML = "";
       const nh = document.createElement("div");
       nh.style.fontSize = "13px"; nh.style.color = "var(--muted)"; nh.textContent = t("no_hist");
@@ -907,15 +1005,30 @@ async function loadHistory() {
       return;
     }
     box.innerHTML = "";
+    if (queue.length) {
+      const qInfo = document.createElement("div");
+      qInfo.style.cssText = "font-size:12px;color:#38bdf8;margin-bottom:8px;font-weight:600;";
+      qInfo.textContent = "⏳ Aktive CUPS-Warteschlange: " + queue.length;
+      box.appendChild(qInfo);
+    }
     list.forEach(h => {
       const el = document.createElement("div"); el.className = "list-card";
       const meta = document.createElement("div"); meta.className = "list-meta";
-      const ti = document.createElement("div"); ti.className = "list-title"; ti.textContent = h.title;
-      const su = document.createElement("div"); su.className = "list-sub"; su.textContent = h.time + " · " + h.mode + " · " + h.details;
+      const ti = document.createElement("div"); ti.className = "list-title";
+      const badge = h.status === "failed" ? "❌ " : (h.status === "cancelled" ? "🚫 " : "✅ ");
+      ti.textContent = badge + h.title;
+      const su = document.createElement("div"); su.className = "list-sub";
+      su.textContent = h.time + " · " + h.mode + " · " + h.details + (h.printer_name ? " · " + h.printer_name : "");
       meta.appendChild(ti); meta.appendChild(su);
       const btns = document.createElement("div"); btns.className = "list-btns";
-      const rb = document.createElement("button"); rb.className = "mini-btn"; rb.textContent = t("reprint");
-      rb.onclick = () => reprint(h.id);
+      const rb = document.createElement("button"); rb.className = "mini-btn";
+      rb.textContent = h.status === "failed" ? "🔁" : t("reprint");
+      rb.onclick = () => retryJob(h.id);
+      if (h.cups_job_id && h.status !== "cancelled") {
+        const cb = document.createElement("button"); cb.className = "mini-btn"; cb.textContent = "✕";
+        cb.onclick = () => cancelJob(h.id);
+        btns.appendChild(cb);
+      }
       const dl = document.createElement("a"); dl.className = "mini-btn"; dl.style.textDecoration = "none";
       dl.href = "/history/download/" + encodeURIComponent(h.id); dl.textContent = "⬇️";
       btns.appendChild(rb); btns.appendChild(dl);
@@ -925,18 +1038,29 @@ async function loadHistory() {
   } catch {}
 }
 
-window.reprint = async function(id) {
+window.retryJob = async function(id) {
   try {
-    const r = await fetch("/history/reprint/" + encodeURIComponent(id), { method: "POST" });
+    const r = await fetch("/jobs/" + encodeURIComponent(id) + "/retry", { method: "POST" });
     const d = await r.json();
-    if (d.ok) toast(t("sent_ok"));
-    else toast("❌ " + (d.error || "Error"), false);
+    if (d.ok) { toast(t("sent_ok")); loadHistory(); }
+    else { toast("❌ " + (d.error || "Error"), false); loadHistory(); }
   } catch (e) { toast("❌ " + e, false); }
 };
+
+window.cancelJob = async function(id) {
+  try {
+    const r = await fetch("/jobs/" + encodeURIComponent(id) + "/cancel", { method: "POST" });
+    const d = await r.json();
+    if (d.ok) { toast("🚫 Abgebrochen"); loadHistory(); }
+  } catch {}
+};
+
+window.reprint = window.retryJob;
 
 document.getElementById("refreshHistBtn").addEventListener("click", loadHistory);
 
 applyLang();
+loadProfiles();
 loadPrinters().then(() => { loadPrinterStatus(); loadState(); });
 </script>
 </body>

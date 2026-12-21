@@ -4,7 +4,8 @@ import os
 import uuid
 from flask import Blueprint, Response, jsonify, redirect, render_template_string, request, send_file, session, url_for
 
-from printhub.config import JOB_ID_RE, LAYOUTS, PRINTER_ID_RE
+from printhub.config import JOB_ID_RE, LAYOUTS, PRINTER_ID_RE, PROFILE_ID_RE, resolve_layout
+from printhub.jobs import cancel_cups_job, get_cups_active_queue, update_job_status
 from printhub.pdf_engine import (
     build_doc_pdf,
     compose_batch,
@@ -19,7 +20,7 @@ from printhub.printers import (
     register_cups_printer,
     unregister_cups_printer,
 )
-from printhub.printing import send_to_lp
+from printhub.printing import extract_cups_job_id, send_to_lp
 from printhub.security import (
     clean_text,
     clear_login_attempts,
@@ -31,11 +32,15 @@ from printhub.security import (
     verify_credentials,
 )
 from printhub.storage import (
+    delete_custom_profile,
     get_active_printer,
     get_history_pdf_path,
+    get_printer_by_id,
     load_history,
     load_printers,
+    load_profiles,
     load_state,
+    save_custom_profile,
     save_history_entry,
     save_printers,
     save_state,
@@ -117,6 +122,56 @@ def health():
     return jsonify(ok=True)
 
 
+@bp.route("/formats", methods=["GET"])
+def api_formats():
+    return jsonify(ok=True, formats=LAYOUTS)
+
+
+@bp.route("/profiles", methods=["GET"])
+def api_profiles():
+    return jsonify(ok=True, profiles=load_profiles())
+
+
+@bp.route("/profiles", methods=["POST"])
+def api_save_profile():
+    body = request.get_json(silent=True) or {}
+    name = clean_text(body.get("name", ""), 40)
+    if not name:
+        return jsonify(ok=False, error="Profile name required"), 400
+    raw_id = clean_text(body.get("id", ""), 32)
+    prof_id = raw_id if (raw_id and PROFILE_ID_RE.fullmatch(raw_id)) else f"prof_{uuid.uuid4().hex[:8]}"
+    ptype = body.get("printer_type", "standard")
+    if ptype not in ("standard", "thermal"):
+        ptype = "standard"
+    profile = {
+        "id": prof_id,
+        "name": name,
+        "builtin": False,
+        "printer_id": clean_text(body.get("printer_id", ""), 24),
+        "printer_type": ptype,
+        "layout": clean_text(body.get("layout", "2x2"), 24),
+        "custom_w_mm": float(body.get("custom_w_mm", 0) or 0),
+        "custom_h_mm": float(body.get("custom_h_mm", 0) or 0),
+        "margin_mm": max(0.0, min(25.0, float(body.get("margin_mm", 4.0) or 4.0))),
+        "scale": max(50, min(100, int(body.get("scale", 98) or 98))),
+        "orientation": body.get("orientation", "portrait") if body.get("orientation") in ("portrait", "landscape") else "portrait",
+        "bw": bool(body.get("bw", True)),
+        "contrast": bool(body.get("contrast", True)),
+        "autocrop": bool(body.get("autocrop", True)),
+        "duplex": bool(body.get("duplex", False)),
+    }
+    profiles = save_custom_profile(profile)
+    return jsonify(ok=True, profile=profile, profiles=profiles)
+
+
+@bp.route("/profiles/<prof_id>", methods=["DELETE"])
+def api_delete_profile(prof_id):
+    if not PROFILE_ID_RE.fullmatch(prof_id):
+        return jsonify(ok=False, error="Invalid profile ID"), 400
+    profiles = delete_custom_profile(prof_id)
+    return jsonify(ok=True, profiles=profiles)
+
+
 @bp.route("/printers", methods=["GET"])
 def api_printers():
     return jsonify(load_printers())
@@ -127,17 +182,39 @@ def api_add_printer():
     body = request.get_json(silent=True) or {}
     uri = normalize_and_validate_uri(body.get("uri", ""))
     name = clean_text(body.get("name") or uri, 40)
+    ptype = body.get("type", "standard")
+    if ptype not in ("standard", "thermal"):
+        ptype = "standard"
     if not uri:
         return jsonify(ok=False, error="Invalid IP or IPP/IPPS URI"), 400
     pid = uuid.uuid4().hex[:8]
     data = load_printers()
-    entry = {"id": pid, "name": name, "uri": uri}
+    entry = {"id": pid, "name": name, "uri": uri, "type": ptype}
     data["printers"].append(entry)
-    if not data.get("active_id"):
+    if not data.get("active_id") or body.get("is_default"):
         data["active_id"] = pid
     save_printers(data)
     register_cups_printer(pid, uri)
     return jsonify(ok=True, printer=entry)
+
+
+@bp.route("/printers/<pid>", methods=["PATCH"])
+def api_update_printer(pid):
+    if not PRINTER_ID_RE.fullmatch(pid):
+        return jsonify(ok=False, error="Invalid printer ID"), 400
+    body = request.get_json(silent=True) or {}
+    data = load_printers()
+    target = next((p for p in data.get("printers", []) if p["id"] == pid), None)
+    if not target:
+        return jsonify(ok=False, error="Printer not found"), 404
+    if "name" in body and clean_text(body["name"], 40):
+        target["name"] = clean_text(body["name"], 40)
+    if body.get("type") in ("standard", "thermal"):
+        target["type"] = body["type"]
+    if body.get("is_default"):
+        data["active_id"] = pid
+    save_printers(data)
+    return jsonify(ok=True, printer=target, active_id=data.get("active_id"))
 
 
 @bp.route("/printers/active", methods=["POST"])
@@ -169,6 +246,13 @@ def api_discover_printers():
     return jsonify(ok=True, printers=discover_printers())
 
 
+@bp.route("/printers/status", methods=["GET"])
+def api_all_printers_status():
+    data = load_printers()
+    statuses = [query_printer_status(p) for p in data.get("printers", [])]
+    return jsonify(ok=True, active_id=data.get("active_id"), printers=statuses)
+
+
 @bp.route("/printer_status", methods=["GET"])
 def printer_status():
     return jsonify(query_printer_status(get_active_printer()))
@@ -198,9 +282,8 @@ def toggle_state():
     except (TypeError, ValueError):
         slot = 0
     layout = body.get("layout", "2x2")
-    if layout not in LAYOUTS:
-        layout = "2x2"
-    max_s = LAYOUTS[layout]["cols"] * LAYOUTS[layout]["rows"]
+    lay = resolve_layout(layout)
+    max_s = lay["cols"] * lay["rows"]
     p = get_active_printer()
     key = sheet_key(p["id"] if p else "default", layout)
     st = load_state()
@@ -219,8 +302,6 @@ def toggle_state():
 def reset_state():
     body = request.get_json(silent=True) or {}
     layout = body.get("layout", "2x2")
-    if layout not in LAYOUTS:
-        layout = "2x2"
     p = get_active_printer()
     key = sheet_key(p["id"] if p else "default", layout)
     st = load_state()
@@ -278,17 +359,29 @@ def print_label():
         return jsonify(ok=False, error="Label processing failed"), 400
     if not slots_used:
         return jsonify(ok=False, error="No labels selected"), 400
+
     ok, msg = send_to_lp(pdf_bytes, p, bw=bw, media=media)
+    cups_id = extract_cups_job_id(msg)
+    title = ", ".join(names)[:55]
+    det = f"#{', '.join(map(str, slots_used))}" + (" · B&W" if bw else " · Color")
+
     if not ok:
+        save_history_entry(
+            title, f"{layout_key}", det, pdf_bytes, bw=bw, printer_id=p["id"],
+            printer_name=p["name"], media=media, status="failed", error=msg
+        )
         return jsonify(ok=False, error=msg), 500
+
     st = load_state()
     key = sheet_key(p["id"], layout_key)
     cur = st.setdefault("sheets", {}).get(key, [])
     st["sheets"][key] = sorted(set(cur + slots_used))
     save_state(st)
-    title = ", ".join(names)[:55]
-    save_history_entry(title, f"{layout_key}", f"#{', '.join(map(str, slots_used))}" + (" · B&W" if bw else " · Color"), pdf_bytes, bw=bw, printer_id=p["id"], media=media)
-    return jsonify(ok=True, message=msg, used_slots=st["sheets"][key])
+    job = save_history_entry(
+        title, f"{layout_key}", det, pdf_bytes, bw=bw, printer_id=p["id"],
+        printer_name=p["name"], media=media, status="completed", cups_job_id=cups_id
+    )
+    return jsonify(ok=True, message=msg, job_id=job["id"], used_slots=st["sheets"][key])
 
 
 @bp.route("/doc_preview", methods=["POST"])
@@ -320,18 +413,72 @@ def doc_print():
         copies = max(1, min(20, int(request.form.get("copies", 1))))
         pages = request.form.get("pages", "").strip()
         bw = request.form.get("bw", "0") == "1"
+        media = clean_text(request.form.get("media", "A4") or "A4", 32)
         pdf_bytes = build_doc_pdf(raw, fname, bw=bw)
     except ValueError as e:
         return jsonify(ok=False, error=str(e)), 400
     except Exception:
         return jsonify(ok=False, error="Document processing failed"), 400
 
-    ok, msg = send_to_lp(pdf_bytes, p, bw=bw, duplex=duplex, copies=copies, page_ranges=pages, media="A4")
-    if not ok:
-        return jsonify(ok=False, error=msg), 500
+    ok, msg = send_to_lp(pdf_bytes, p, bw=bw, duplex=duplex, copies=copies, page_ranges=pages, media=media)
+    cups_id = extract_cups_job_id(msg)
     det = ("Duplex" if duplex else "1-sided") + (f" · {copies}×" if copies > 1 else "") + (" · B&W" if bw else " · Color")
-    save_history_entry(fname, "A4 Doc", det, pdf_bytes, bw=bw, duplex=duplex, printer_id=p["id"], media="A4")
-    return jsonify(ok=True, message=msg)
+    if not ok:
+        save_history_entry(
+            fname, f"{media} Doc", det, pdf_bytes, bw=bw, duplex=duplex,
+            printer_id=p["id"], printer_name=p["name"], media=media, status="failed", error=msg
+        )
+        return jsonify(ok=False, error=msg), 500
+    job = save_history_entry(
+        fname, f"{media} Doc", det, pdf_bytes, bw=bw, duplex=duplex,
+        printer_id=p["id"], printer_name=p["name"], media=media, status="completed", cups_job_id=cups_id
+    )
+    return jsonify(ok=True, message=msg, job_id=job["id"])
+
+
+@bp.route("/jobs", methods=["GET"])
+def api_jobs():
+    return jsonify(ok=True, queue=get_cups_active_queue(), jobs=load_history())
+
+
+@bp.route("/jobs/<job_id>/cancel", methods=["POST"])
+def api_cancel_job(job_id):
+    if not JOB_ID_RE.fullmatch(job_id):
+        return jsonify(ok=False, error="Invalid ID"), 400
+    hist = load_history()
+    entry = next((x for x in hist if x["id"] == job_id), None)
+    if not entry:
+        return jsonify(ok=False, error="Job not found"), 404
+    cups_id = entry.get("cups_job_id", "")
+    if cups_id:
+        cancel_cups_job(cups_id)
+    updated = update_job_status(job_id, "cancelled")
+    return jsonify(ok=True, job=updated)
+
+
+@bp.route("/jobs/<job_id>/retry", methods=["POST"])
+def api_retry_job(job_id):
+    if not JOB_ID_RE.fullmatch(job_id):
+        return jsonify(ok=False, error="Invalid ID"), 400
+    p_path = get_history_pdf_path(job_id)
+    if not os.path.exists(p_path):
+        return jsonify(ok=False, error="File no longer in history"), 404
+    hist = load_history()
+    entry = next((x for x in hist if x["id"] == job_id), {})
+    printer = get_printer_by_id(entry.get("printer_id", "")) or get_active_printer()
+    if not printer:
+        return jsonify(ok=False, error="No printer configured"), 400
+    with open(p_path, "rb") as f:
+        pdf_bytes = f.read()
+    ok, msg = send_to_lp(
+        pdf_bytes, printer, bw=bool(entry.get("bw", False)),
+        duplex=bool(entry.get("duplex", False)), media=entry.get("media", "A4")
+    )
+    if not ok:
+        updated = update_job_status(job_id, "failed", error=msg)
+        return jsonify(ok=False, error=msg, job=updated), 500
+    updated = update_job_status(job_id, "completed", error="")
+    return jsonify(ok=True, message=msg, job=updated)
 
 
 @bp.route("/history", methods=["GET"])

@@ -6,6 +6,13 @@ import tempfile
 from printhub.config import PAGE_RANGE_RE
 from printhub.printers import cups_queue_name, register_cups_printer
 
+_REQ_ID_RE = re.compile(r"request id is ([A-Za-z0-9_.-]+)")
+
+
+def extract_cups_job_id(output: str) -> str:
+    m = _REQ_ID_RE.search(output or "")
+    return m.group(1) if m else ""
+
 
 def send_to_lp(
     pdf_bytes: bytes,
@@ -32,7 +39,8 @@ def send_to_lp(
             cmd += ["-P", cleaned_pages]
         cmd += ["--", tmp_path]
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=45)
-        return res.returncode == 0, (res.stderr or res.stdout or "lp failed").strip()
+        msg = (res.stdout or res.stderr or "lp failed").strip()
+        return res.returncode == 0, msg
     except subprocess.TimeoutExpired:
         return False, "Printer command timed out"
     except FileNotFoundError:

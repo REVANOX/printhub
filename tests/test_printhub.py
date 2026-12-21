@@ -206,3 +206,82 @@ def test_allowed_subnets(tmp_path, monkeypatch):
 
     assert c.get("/health", environ_base={"REMOTE_ADDR": "8.8.8.8"}).status_code == 403
     assert c.get("/health", environ_base={"REMOTE_ADDR": "192.168.1.25"}).status_code == 200
+
+
+def test_extended_and_custom_formats(client):
+    fmts = client.get("/formats").get_json()["formats"]
+    for key in ("2x2", "1x2", "2x4", "1x1_a5", "1x1_a6", "1x1_a7", "100x150", "100x100", "102x152", "80x100"):
+        assert key in fmts
+
+    pdf_bytes = make_test_pdf(pages=1)
+    meta = json.dumps([{"idx": 0, "slot": 1, "page": 1, "rot": "auto", "name": "Thermo"}])
+    dl = client.post(
+        "/download",
+        data={
+            "meta": meta,
+            "layout": "custom",
+            "custom_w_mm": "100",
+            "custom_h_mm": "150",
+            "margin_mm": "2",
+            "file_0": (io.BytesIO(pdf_bytes), "thermo.pdf"),
+        },
+        content_type="multipart/form-data",
+    )
+    assert dl.status_code == 200
+    with fitz.open(stream=dl.data, filetype="pdf") as out_doc:
+        rect = out_doc[0].rect
+        assert abs(rect.width - 283.46) < 1.5
+        assert abs(rect.height - 425.20) < 1.5
+
+
+def test_profiles_printer_types_and_jobs_queue(client):
+    # Add thermal printer & update type/default
+    with patch("printhub.routes.register_cups_printer"):
+        res = client.post("/printers", json={"uri": "192.168.1.77", "name": "Zebra", "type": "thermal"})
+        assert res.status_code == 200
+        pid = res.get_json()["printer"]["id"]
+        assert res.get_json()["printer"]["type"] == "thermal"
+
+    upd = client.patch(f"/printers/{pid}", json={"name": "Zebra GK420", "type": "thermal", "is_default": True})
+    assert upd.status_code == 200
+    assert upd.get_json()["printer"]["name"] == "Zebra GK420"
+
+    with patch("printhub.routes.query_printer_status", return_value={"id": pid, "ok": True, "online": True, "state": "idle", "inks": [], "paper": "ok"}):
+        all_st = client.get("/printers/status").get_json()
+        assert all_st["ok"] is True
+        assert len(all_st["printers"]) == 1
+
+    # Profiles CRUD
+    profs = client.get("/profiles").get_json()["profiles"]
+    assert any(p["id"] == "thermal_100x150" for p in profs)
+    created = client.post("/profiles", json={"name": "Mein Thermo", "layout": "100x150", "printer_type": "thermal", "margin_mm": 1.5})
+    assert created.status_code == 200
+    prof_id = created.get_json()["profile"]["id"]
+    assert client.delete(f"/profiles/{prof_id}").status_code == 200
+
+    # Failed print -> saved with status=failed -> retry succeeds -> cancel
+    pdf_bytes = make_test_pdf(pages=1)
+    meta = json.dumps([{"idx": 0, "slot": 1, "page": 1, "rot": "auto", "name": "RetryLabel"}])
+    with patch("printhub.routes.send_to_lp", return_value=(False, "Printer offline")):
+        fail_res = client.post(
+            "/print",
+            data={"meta": meta, "layout": "100x150", "file_0": (io.BytesIO(pdf_bytes), "r.pdf")},
+            content_type="multipart/form-data",
+        )
+        assert fail_res.status_code == 500
+
+    with patch("printhub.routes.get_cups_active_queue", return_value=[]):
+        jobs_data = client.get("/jobs").get_json()
+    assert len(jobs_data["jobs"]) == 1
+    jid = jobs_data["jobs"][0]["id"]
+    assert jobs_data["jobs"][0]["status"] == "failed"
+
+    with patch("printhub.routes.send_to_lp", return_value=(True, "request id is ph_Zebra-12")):
+        retry_res = client.post(f"/jobs/{jid}/retry")
+        assert retry_res.status_code == 200
+        assert retry_res.get_json()["job"]["status"] == "completed"
+
+    with patch("printhub.routes.cancel_cups_job", return_value=(True, "cancelled")):
+        cancel_res = client.post(f"/jobs/{jid}/cancel")
+        assert cancel_res.status_code == 200
+        assert cancel_res.get_json()["job"]["status"] == "cancelled"
