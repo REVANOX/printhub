@@ -285,3 +285,80 @@ def test_profiles_printer_types_and_jobs_queue(client):
         cancel_res = client.post(f"/jobs/{jid}/cancel")
         assert cancel_res.status_code == 200
         assert cancel_res.get_json()["job"]["status"] == "cancelled"
+
+
+def test_label_analyzer_carrier_and_thermal_detection(client):
+    with patch("printhub.routes.register_cups_printer"):
+        client.post("/printers", json={"uri": "192.168.1.77", "name": "Zebra", "type": "thermal"})
+
+    with fitz.open() as doc:
+        p = doc.new_page(width=283.46, height=425.20)  # 100x150 mm
+        p.insert_text((20, 40), "DHL Paket Sendungsnummer 00340434161094012345")
+        dhl_pdf = doc.tobytes()
+
+    res = client.post(
+        "/analyze",
+        data={"file": (io.BytesIO(dhl_pdf), "dhl_label.pdf")},
+        content_type="multipart/form-data",
+    )
+    assert res.status_code == 200
+    data = res.get_json()
+    assert data["carrier"] == "DHL"
+    assert data["thermal_ready"] is True
+    assert data["detected_format"] == "100x150"
+    assert data["recommended_profile"] == "thermal_100x150"
+    assert data["recommended_printer"]["name"] == "Zebra"
+
+
+def test_scanner_stats_and_ha_status(client):
+    png1 = make_test_png((250, 250, 250))
+    png2 = make_test_png((220, 230, 240))
+
+    prev = client.post(
+        "/scan/process",
+        data={"file_0": (io.BytesIO(png1), "s1.png"), "file_1": (io.BytesIO(png2), "s2.png"), "action": "preview"},
+        content_type="multipart/form-data",
+    )
+    assert prev.status_code == 200
+    assert prev.get_json()["pages"] == 2
+
+    dl = client.post(
+        "/scan/process",
+        data={"file_0": (io.BytesIO(png1), "s1.png"), "action": "download"},
+        content_type="multipart/form-data",
+    )
+    assert dl.status_code == 200
+    assert dl.data.startswith(b"%PDF-")
+
+    with patch("printhub.routes.register_cups_printer"):
+        client.post("/printers", json={"uri": "192.168.1.50", "name": "Epson"})
+
+    pdf_bytes = make_test_pdf(pages=1)
+    meta = json.dumps([
+        {"idx": 0, "slot": 1, "page": 1, "rot": "auto", "name": "L1"},
+        {"idx": 1, "slot": 2, "page": 1, "rot": "auto", "name": "L2"},
+    ])
+    with patch("printhub.routes.send_to_lp", return_value=(True, "request id is ph_Epson-1")):
+        pr = client.post(
+            "/print",
+            data={
+                "meta": meta,
+                "layout": "2x2",
+                "file_0": (io.BytesIO(pdf_bytes), "l1.pdf"),
+                "file_1": (io.BytesIO(pdf_bytes), "l2.pdf"),
+            },
+            content_type="multipart/form-data",
+        )
+        assert pr.status_code == 200
+
+    stats = client.get("/api/stats").get_json()["stats"]
+    assert stats["labels_printed"] == 2
+    assert stats["a4_sheets_used"] == 1
+    assert stats["labels_saved"] == 1
+
+    with patch("printhub.routes.query_printer_status", return_value={"id": "x", "name": "Epson", "online": True, "state": "idle", "inks": [], "paper": "ok"}), \
+         patch("printhub.routes.get_cups_active_queue", return_value=[]):
+        ha = client.get("/api/ha/status").get_json()
+        assert ha["ok"] is True
+        assert ha["online_printers"] == 1
+        assert ha["stats"]["labels_saved"] == 1

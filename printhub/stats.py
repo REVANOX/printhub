@@ -1,0 +1,74 @@
+import json
+import os
+from datetime import datetime
+
+from printhub.storage import _atomic_write_json, get_data_dir
+
+
+def _stats_path() -> str:
+    return os.path.join(get_data_dir(), "stats.json")
+
+
+def _default_stats() -> dict:
+    return {
+        "labels_printed": 0,
+        "a4_sheets_used": 0,
+        "labels_saved": 0,
+        "jobs_completed": 0,
+        "jobs_failed": 0,
+        "by_printer": {},
+        "by_month": {},
+        "by_year": {},
+    }
+
+
+def load_stats() -> dict:
+    p = _stats_path()
+    if os.path.exists(p):
+        try:
+            with open(p, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                base = _default_stats()
+                base.update(data)
+                return base
+        except Exception:
+            pass
+    return _default_stats()
+
+
+def record_print_stats(
+    success: bool,
+    printer_name: str,
+    labels_count: int = 0,
+    sheets_used: int = 0,
+    saved_count: int = 0,
+) -> dict:
+    stats = load_stats()
+    now = datetime.now()
+    ym = now.strftime("%Y-%m")
+    yr = now.strftime("%Y")
+
+    if success:
+        stats["jobs_completed"] += 1
+        stats["labels_printed"] += max(0, labels_count)
+        stats["a4_sheets_used"] += max(0, sheets_used)
+        stats["labels_saved"] += max(0, saved_count)
+        pname = printer_name or "Printer"
+        stats["by_printer"][pname] = stats["by_printer"].get(pname, 0) + 1
+
+        m_entry = stats["by_month"].setdefault(ym, {"labels": 0, "sheets": 0, "jobs": 0, "saved": 0})
+        m_entry["labels"] += max(0, labels_count)
+        m_entry["sheets"] += max(0, sheets_used)
+        m_entry["saved"] += max(0, saved_count)
+        m_entry["jobs"] += 1
+
+        y_entry = stats["by_year"].setdefault(yr, {"labels": 0, "sheets": 0, "jobs": 0, "saved": 0})
+        y_entry["labels"] += max(0, labels_count)
+        y_entry["sheets"] += max(0, sheets_used)
+        y_entry["saved"] += max(0, saved_count)
+        y_entry["jobs"] += 1
+    else:
+        stats["jobs_failed"] += 1
+
+    _atomic_write_json(_stats_path(), stats)
+    return stats

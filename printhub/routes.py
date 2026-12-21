@@ -6,6 +6,7 @@ from flask import Blueprint, Response, jsonify, redirect, render_template_string
 
 from printhub.config import JOB_ID_RE, LAYOUTS, PRINTER_ID_RE, PROFILE_ID_RE, resolve_layout
 from printhub.jobs import cancel_cups_job, get_cups_active_queue, update_job_status
+from printhub.label_analyzer import analyze_document
 from printhub.pdf_engine import (
     build_doc_pdf,
     compose_batch,
@@ -21,6 +22,7 @@ from printhub.printers import (
     unregister_cups_printer,
 )
 from printhub.printing import extract_cups_job_id, send_to_lp
+from printhub.scanner import process_scan_pages
 from printhub.security import (
     clean_text,
     clear_login_attempts,
@@ -31,6 +33,7 @@ from printhub.security import (
     record_failed_login,
     verify_credentials,
 )
+from printhub.stats import load_stats, record_print_stats
 from printhub.storage import (
     delete_custom_profile,
     get_active_printer,
@@ -366,6 +369,7 @@ def print_label():
     det = f"#{', '.join(map(str, slots_used))}" + (" · B&W" if bw else " · Color")
 
     if not ok:
+        record_print_stats(False, p["name"])
         save_history_entry(
             title, f"{layout_key}", det, pdf_bytes, bw=bw, printer_id=p["id"],
             printer_name=p["name"], media=media, status="failed", error=msg
@@ -377,6 +381,14 @@ def print_label():
     cur = st.setdefault("sheets", {}).get(key, [])
     st["sheets"][key] = sorted(set(cur + slots_used))
     save_state(st)
+    is_a4 = media == "A4"
+    record_print_stats(
+        True,
+        p["name"],
+        labels_count=len(slots_used),
+        sheets_used=1 if is_a4 else 0,
+        saved_count=max(0, len(slots_used) - 1) if is_a4 else 0,
+    )
     job = save_history_entry(
         title, f"{layout_key}", det, pdf_bytes, bw=bw, printer_id=p["id"],
         printer_name=p["name"], media=media, status="completed", cups_job_id=cups_id
@@ -424,16 +436,110 @@ def doc_print():
     cups_id = extract_cups_job_id(msg)
     det = ("Duplex" if duplex else "1-sided") + (f" · {copies}×" if copies > 1 else "") + (" · B&W" if bw else " · Color")
     if not ok:
+        record_print_stats(False, p["name"])
         save_history_entry(
             fname, f"{media} Doc", det, pdf_bytes, bw=bw, duplex=duplex,
             printer_id=p["id"], printer_name=p["name"], media=media, status="failed", error=msg
         )
         return jsonify(ok=False, error=msg), 500
+    record_print_stats(True, p["name"], sheets_used=copies if media == "A4" else 0)
     job = save_history_entry(
         fname, f"{media} Doc", det, pdf_bytes, bw=bw, duplex=duplex,
         printer_id=p["id"], printer_name=p["name"], media=media, status="completed", cups_job_id=cups_id
     )
     return jsonify(ok=True, message=msg, job_id=job["id"])
+
+
+@bp.route("/analyze", methods=["POST"])
+def api_analyze():
+    f = request.files.get("file")
+    if not f:
+        return jsonify(ok=False, error="No file"), 400
+    try:
+        return jsonify(analyze_document(f.read(), f.filename or "label.pdf"))
+    except ValueError as e:
+        return jsonify(ok=False, error=str(e)), 400
+    except Exception:
+        return jsonify(ok=False, error="Analysis failed"), 400
+
+
+@bp.route("/scan/process", methods=["POST"])
+def api_scan_process():
+    pages_data = []
+    idx = 0
+    while f"file_{idx}" in request.files or idx < 30:
+        f = request.files.get(f"file_{idx}")
+        if f:
+            pages_data.append({
+                "bytes": f.read(),
+                "filename": f.filename or f"scan_{idx}.jpg",
+                "rot": request.form.get(f"rot_{idx}", "0"),
+            })
+        elif idx >= len(request.files):
+            break
+        idx += 1
+    if not pages_data and request.files.get("file"):
+        f = request.files["file"]
+        pages_data.append({"bytes": f.read(), "filename": f.filename or "scan.jpg", "rot": request.form.get("rot", "0")})
+
+    bw = request.form.get("bw", "1") == "1"
+    enhance = request.form.get("enhance", "1") == "1"
+    autocrop = request.form.get("autocrop", "1") == "1"
+    action = request.form.get("action", "preview")
+
+    try:
+        pdf_bytes, preview_b64, page_count = process_scan_pages(pages_data, bw=bw, enhance=enhance, autocrop=autocrop)
+    except ValueError as e:
+        return jsonify(ok=False, error=str(e)), 400
+    except Exception:
+        return jsonify(ok=False, error="Scan processing failed"), 400
+
+    if action == "download":
+        return send_file(io.BytesIO(pdf_bytes), mimetype="application/pdf", as_attachment=True, download_name="printhub_scan.pdf")
+
+    if action == "print":
+        p = get_active_printer()
+        if not p:
+            return jsonify(ok=False, error="No printer configured"), 400
+        ok, msg = send_to_lp(pdf_bytes, p, bw=bw, media="A4")
+        cups_id = extract_cups_job_id(msg)
+        if not ok:
+            record_print_stats(False, p["name"])
+            save_history_entry("Smartphone Scan", "Scan A4", f"{page_count}p", pdf_bytes, bw=bw, printer_id=p["id"], printer_name=p["name"], media="A4", status="failed", error=msg)
+            return jsonify(ok=False, error=msg), 500
+        record_print_stats(True, p["name"], sheets_used=page_count)
+        job = save_history_entry("Smartphone Scan", "Scan A4", f"{page_count}p", pdf_bytes, bw=bw, printer_id=p["id"], printer_name=p["name"], media="A4", status="completed", cups_job_id=cups_id)
+        return jsonify(ok=True, message=msg, job_id=job["id"], pages=page_count)
+
+    return jsonify(ok=True, pages=page_count, preview=preview_b64)
+
+
+@bp.route("/api/stats", methods=["GET"])
+def api_stats():
+    return jsonify(ok=True, stats=load_stats())
+
+
+@bp.route("/api/ha/status", methods=["GET"])
+def api_ha_status():
+    printers = load_printers().get("printers", [])
+    statuses = [query_printer_status(p) for p in printers]
+    active = get_active_printer()
+    active_status = next((s for s in statuses if active and s.get("id") == active.get("id")), None)
+    queue = get_cups_active_queue()
+    hist = load_history()
+    last_job = hist[0] if hist else None
+    online_count = sum(1 for s in statuses if s.get("online"))
+    return jsonify(
+        ok=True,
+        total_printers=len(statuses),
+        online_printers=online_count,
+        offline_printers=len(statuses) - online_count,
+        active_printer=active_status,
+        queue_length=len(queue),
+        last_job=last_job,
+        stats=load_stats(),
+        printers=statuses,
+    )
 
 
 @bp.route("/jobs", methods=["GET"])

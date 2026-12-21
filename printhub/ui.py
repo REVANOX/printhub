@@ -205,6 +205,7 @@ HTML = """<!doctype html>
   <div class="tabs">
     <button class="tab active" data-tab="labels" data-i18n="tab_labels">🏷️ Etiketten</button>
     <button class="tab" data-tab="doc" data-i18n="tab_doc">📄 A4-Dok</button>
+    <button class="tab" data-tab="scan">📷 Scan</button>
     <button class="tab" data-tab="hist" data-i18n="tab_hist">🕒 Verlauf</button>
     <button class="tab" data-tab="printers" data-i18n="tab_printers">⚙️ Drucker</button>
   </div>
@@ -341,11 +342,39 @@ HTML = """<!doctype html>
     </div>
   </div>
 
-  <!-- TAB 3: HISTORY -->
+  <!-- TAB 3: SMARTPHONE SCANNER -->
+  <div class="pane" id="pane-scan">
+    <div class="card">
+      <label class="file-btn" for="scanInput">
+        <span>📷 Dokument fotografieren oder Bilder wählen</span>
+        <small id="scanFname">Mehrere Seiten möglich · Auto-Zuschnitt & PDF</small>
+      </label>
+      <input id="scanInput" type="file" accept="image/*,.pdf" capture="environment" multiple>
+      <div class="opts">
+        <label><input type="checkbox" id="scanCrop" checked> <span>Rand automatisch zuschneiden</span></label>
+        <label><input type="checkbox" id="scanEnhance" checked> <span>Kontrast & Schärfe optimieren</span></label>
+        <label><input type="checkbox" id="scanBw" checked> <span>Dokument-S/W-Modus</span></label>
+      </div>
+    </div>
+    <div class="card preview-box" id="scanPrevCard" style="display:none">
+      <div class="sec-head"><span>Scan-Vorschau</span><span id="scanPageCount"></span></div>
+      <img id="scanPrevImg" alt="Scan preview">
+    </div>
+    <div class="actions">
+      <button class="btn btn-print" id="scanPrintBtn" disabled>🖨️ Scan drucken</button>
+      <button class="btn btn-dl" id="scanDlBtn" disabled>⬇️ Scan als PDF</button>
+    </div>
+  </div>
+
+  <!-- TAB 4: HISTORY & STATS -->
   <div class="pane" id="pane-hist">
     <div class="card">
+      <div class="sec-head"><span>📊 Papier- & Etiketten-Statistik</span></div>
+      <div id="statsBox" style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px;font-size:12px;"></div>
+    </div>
+    <div class="card">
       <div class="sec-head">
-        <span data-i18n="hist_title">Letzte Drucke (max. 10)</span>
+        <span data-i18n="hist_title">Druckwarteschlange & Verlauf</span>
         <button type="button" class="mini-btn" id="refreshHistBtn" data-i18n="refresh">↻ Aktualisieren</button>
       </div>
       <div id="histList"></div>
@@ -1057,10 +1086,80 @@ window.cancelJob = async function(id) {
 
 window.reprint = window.retryJob;
 
-document.getElementById("refreshHistBtn").addEventListener("click", loadHistory);
+async function loadStats() {
+  const box = document.getElementById("statsBox");
+  if (!box) return;
+  try {
+    const r = await fetch("/api/stats");
+    const d = await r.json();
+    const s = d.stats || {};
+    box.innerHTML = "";
+    [
+      ["🏷️ Etiketten", s.labels_printed || 0],
+      ["📄 A4-Bögen", s.a4_sheets_used || 0],
+      ["♻️ Eingespart", s.labels_saved || 0],
+      ["✅ / ❌ Jobs", (s.jobs_completed || 0) + " / " + (s.jobs_failed || 0)]
+    ].forEach(([k, v]) => {
+      const c = document.createElement("div");
+      c.style.cssText = "background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);border-radius:10px;padding:8px 10px;";
+      c.innerHTML = '<div style="color:var(--muted);font-size:11px;"></div><div style="font-size:15px;font-weight:700;margin-top:2px;"></div>';
+      c.children[0].textContent = k;
+      c.children[1].textContent = String(v);
+      box.appendChild(c);
+    });
+  } catch {}
+}
+
+let scanFiles = [];
+function buildScanForm(action) {
+  const fd = new FormData();
+  scanFiles.forEach((f, idx) => fd.append("file_" + idx, f));
+  fd.append("autocrop", document.getElementById("scanCrop").checked ? "1" : "0");
+  fd.append("enhance", document.getElementById("scanEnhance").checked ? "1" : "0");
+  fd.append("bw", document.getElementById("scanBw").checked ? "1" : "0");
+  fd.append("action", action);
+  return fd;
+}
+async function updateScanPreview() {
+  if (!scanFiles.length) return;
+  const r = await fetch("/scan/process", { method: "POST", body: buildScanForm("preview") });
+  const d = await r.json();
+  if (d.ok) {
+    document.getElementById("scanPrevImg").src = "data:image/png;base64," + d.preview;
+    document.getElementById("scanPageCount").textContent = d.pages + "×";
+    document.getElementById("scanPrevCard").style.display = "block";
+  }
+}
+document.getElementById("scanInput").addEventListener("change", (e) => {
+  scanFiles = Array.from(e.target.files || []);
+  document.getElementById("scanFname").textContent = scanFiles.length ? (scanFiles.length + " Seite(n) gewählt") : "Mehrere Seiten möglich · Auto-Zuschnitt & PDF";
+  document.getElementById("scanPrintBtn").disabled = !scanFiles.length;
+  document.getElementById("scanDlBtn").disabled = !scanFiles.length;
+  if (scanFiles.length) updateScanPreview();
+});
+["scanCrop","scanEnhance","scanBw"].forEach(id => document.getElementById(id).addEventListener("change", updateScanPreview));
+document.getElementById("scanDlBtn").addEventListener("click", async () => {
+  if (!scanFiles.length) return;
+  const r = await fetch("/scan/process", { method: "POST", body: buildScanForm("download") });
+  if (!r.ok) return;
+  const blob = await r.blob();
+  const u = URL.createObjectURL(blob);
+  const a = document.createElement("a"); a.href = u; a.download = "printhub_scan.pdf"; a.click();
+  URL.revokeObjectURL(u);
+});
+document.getElementById("scanPrintBtn").addEventListener("click", async () => {
+  if (!scanFiles.length) return;
+  const r = await fetch("/scan/process", { method: "POST", body: buildScanForm("print") });
+  const d = await r.json();
+  if (d.ok) { toast(t("sent_ok")); loadStats(); }
+  else toast("❌ " + (d.error || "Error"), false);
+});
+
+document.getElementById("refreshHistBtn").addEventListener("click", () => { loadHistory(); loadStats(); });
 
 applyLang();
 loadProfiles();
+loadStats();
 loadPrinters().then(() => { loadPrinterStatus(); loadState(); });
 </script>
 </body>
