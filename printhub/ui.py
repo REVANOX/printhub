@@ -289,6 +289,39 @@ HTML = """<!doctype html>
             <label><input type="checkbox" id="scanBw" checked> <span>Sauberer S/W-Dokumentmodus</span></label>
           </div>
         </div>
+        <div class="card card-gap" id="docEditorCard" style="display:none;">
+          <div class="card-head">
+            <div class="card-title">Dokument bearbeiten (vor dem Drucken)</div>
+            <button type="button" class="mini-btn" id="edResetBtn">Zurücksetzen</button>
+          </div>
+          <div style="border-radius:12px;overflow:hidden;border:1px solid var(--border);background:#0f172a;text-align:center;">
+            <canvas id="docEditCanvas" style="max-width:100%;max-height:62vh;display:block;margin:0 auto;touch-action:none;"></canvas>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
+            <button type="button" class="btn btn-secondary" id="edCropBtn" style="flex:1;min-width:130px;">Zuschneiden</button>
+            <button type="button" class="btn btn-secondary" id="edRotLBtn">↶ 90°</button>
+            <button type="button" class="btn btn-secondary" id="edRotRBtn">↷ 90°</button>
+          </div>
+          <div class="form-grid" style="margin-top:12px;">
+            <div class="field">
+              <label>Filter</label>
+              <select id="edFilter">
+                <option value="original">Original</option>
+                <option value="bw">Schwarz-Weiß (Dokument)</option>
+                <option value="magic">Magic Color (Weiß + Farbe)</option>
+                <option value="gray">Graustufen</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>Helligkeit (<span id="edBrightVal">0</span>)</label>
+              <input type="range" id="edBright" min="-60" max="60" value="0">
+            </div>
+            <div class="field">
+              <label>Kontrast (<span id="edContrastVal">0</span>)</label>
+              <input type="range" id="edContrast" min="-60" max="80" value="0">
+            </div>
+          </div>
+        </div>
         <div class="card card-gap preview-box" id="scanPrevCard" style="display:none">
           <div class="card-head"><div class="card-title">Vorschau</div><span id="scanPageCount"></span></div>
           <img id="scanPrevImg" alt="Scan preview">
@@ -302,7 +335,13 @@ HTML = """<!doctype html>
       <!-- 4. QUEUE -->
       <section class="view" id="view-queue">
         <div class="card">
-          <div class="card-head"><div class="card-title">Aktive CUPS-Warteschlange &amp; Aufträge</div><button class="mini-btn" id="refreshQueueBtn">Aktualisieren</button></div>
+          <div class="card-head">
+            <div class="card-title">Aktive CUPS-Warteschlange &amp; Aufträge</div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button class="mini-btn" id="clearDoneQueueBtn">Abgeschlossene leeren</button>
+              <button class="mini-btn" id="refreshQueueBtn">Aktualisieren</button>
+            </div>
+          </div>
           <div style="overflow-x:auto;">
             <table class="q-table">
               <thead><tr><th>Status</th><th>Dokument</th><th>Drucker</th><th>Zeit</th><th>Aktion</th></tr></thead>
@@ -319,6 +358,7 @@ HTML = """<!doctype html>
             <div class="card-title">Druckhistorie</div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
               <select id="histFilterStatus" style="width:auto;"><option value="">Alle Status</option><option value="completed">Erfolgreich</option><option value="failed">Fehlgeschlagen</option><option value="cancelled">Abgebrochen</option></select>
+              <button class="mini-btn" id="clearHistBtn">Verlauf leeren</button>
               <button class="mini-btn" id="refreshHistBtn">Aktualisieren</button>
             </div>
           </div>
@@ -745,11 +785,17 @@ function renderQueueTable(tbodyId, list) {
     tr.querySelector(".qt-doc").textContent = h.title;
     tr.querySelector(".qt-pr").textContent = h.printer_name || "—";
     const actTd = tr.lastElementChild;
+    actTd.style.cssText = "display:flex;gap:6px;flex-wrap:wrap;";
     const btn = document.createElement("button");
     btn.className = "q-pill-btn";
     btn.innerHTML = h.status === "failed" ? `${window.phSvg("retry", 12)} Erneut` : `${window.phSvg("printer", 12)} Erneut`;
     btn.onclick = () => retryJob(h.id);
     actTd.appendChild(btn);
+    const delBtn = document.createElement("button");
+    delBtn.className = "mini-btn";
+    delBtn.textContent = "Löschen";
+    delBtn.onclick = () => deleteJob(h.id);
+    actTd.appendChild(delBtn);
     tb.appendChild(tr);
   });
 }
@@ -776,10 +822,33 @@ function renderRecentList(containerId, list, withActions = false) {
       const dl = document.createElement("a"); dl.className = "mini-btn"; dl.style.textDecoration = "none";
       dl.href = "/history/download/" + encodeURIComponent(h.id); dl.textContent = "PDF";
       row.lastElementChild.prepend(dl);
+      const del = document.createElement("button"); del.className = "mini-btn"; del.textContent = "Löschen";
+      del.onclick = () => deleteJob(h.id);
+      row.lastElementChild.appendChild(del);
     }
     box.appendChild(row);
   });
 }
+
+window.deleteJob = async (id) => {
+  const r = await fetch("/jobs/" + encodeURIComponent(id), { method: "DELETE" });
+  const d = await r.json();
+  toast(d.ok ? "Auftrag gelöscht" : (d.error || "Fehler"), d.ok);
+  loadDashboardAndJobs();
+};
+document.getElementById("clearDoneQueueBtn").onclick = async () => {
+  const r = await fetch("/jobs/clear", { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({mode: "completed"}) });
+  const d = await r.json();
+  toast(d.ok ? `${d.removed} abgeschlossene gelöscht` : "Fehler", d.ok);
+  loadDashboardAndJobs();
+};
+document.getElementById("clearHistBtn").onclick = async () => {
+  if (!confirm("Gesamten Druckverlauf wirklich löschen?")) return;
+  const r = await fetch("/jobs/clear", { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({mode: "all"}) });
+  const d = await r.json();
+  toast(d.ok ? `Verlauf geleert (${d.removed})` : "Fehler", d.ok);
+  loadDashboardAndJobs();
+};
 
 window.retryJob = async (id) => {
   const r = await fetch("/jobs/" + encodeURIComponent(id) + "/retry", { method: "POST" });
@@ -952,14 +1021,24 @@ async function updateScanPreview() {
   const d = await (await fetch("/scan/process", { method: "POST", body: buildScanForm("preview") })).json();
   if (d.ok) { document.getElementById("scanPrevImg").src = "data:image/png;base64," + d.preview; document.getElementById("scanPageCount").textContent = d.pages + " Seite(n)"; document.getElementById("scanPrevCard").style.display = "block"; }
 }
-document.getElementById("scanInput").onchange = (e) => {
-  scanFiles = Array.from(e.target.files || []);
-  document.getElementById("scanPrintBtn").disabled = !scanFiles.length;
-  document.getElementById("scanDlBtn").disabled = !scanFiles.length;
+document.getElementById("scanInput").onchange = async (e) => {
+  const files = Array.from(e.target.files || []);
+  const isImg = (f) => (f.type && f.type.startsWith("image/")) || /\\.(jpe?g|png|webp|bmp|gif|tiff?)$/i.test(f.name || "");
+  const imgs = files.filter(isImg);
+  const pdfs = files.filter(f => !isImg(f));
+  if (imgs.length && window.PrintHubEditor) {
+    await window.PrintHubEditor.loadImageFile(imgs[0]);
+    document.getElementById("scanFname").textContent = imgs[0].name + " (bereit zum Bearbeiten)";
+    document.getElementById("scanPrevCard").style.display = "none";
+  }
+  scanFiles = pdfs;
+  const hasAny = (imgs.length > 0) || scanFiles.length > 0 || (window.PrintHubEditor && window.PrintHubEditor.hasActive());
+  document.getElementById("scanPrintBtn").disabled = !hasAny;
+  document.getElementById("scanDlBtn").disabled = !hasAny;
   if (scanFiles.length) {
-    document.getElementById("scanFname").textContent = scanFiles.length + " Datei(en) gewählt";
+    document.getElementById("scanFname").textContent = scanFiles.length + " PDF(s) gewählt";
     updateScanPreview();
-  } else {
+  } else if (!imgs.length) {
     document.getElementById("scanFname").textContent = "Optional mit automatischem Zuschnitt, Schatten-Entfernung & S/W-Dokumentmodus";
     document.getElementById("scanPrevCard").style.display = "none";
   }
@@ -967,10 +1046,16 @@ document.getElementById("scanInput").onchange = (e) => {
 };
 ["scanCrop","scanEnhance","scanBw"].forEach(id => document.getElementById(id).onchange = updateScanPreview);
 document.getElementById("scanDlBtn").onclick = async () => {
+  if (!scanFiles.length && window.PrintHubEditor && window.PrintHubEditor.hasActive()) {
+    return window.PrintHubEditor.submitEdited("download");
+  }
   const r = await fetch("/scan/process", { method: "POST", body: buildScanForm("download") }); if (!r.ok) return;
   const blob = await r.blob(); const u = URL.createObjectURL(blob); const a = document.createElement("a"); a.href = u; a.download = "printhub_scan.pdf"; a.click(); URL.revokeObjectURL(u);
 };
 document.getElementById("scanPrintBtn").onclick = async () => {
+  if (!scanFiles.length && window.PrintHubEditor && window.PrintHubEditor.hasActive()) {
+    return window.PrintHubEditor.submitEdited("print");
+  }
   const d = await (await fetch("/scan/process", { method: "POST", body: buildScanForm("print") })).json();
   toast(d.ok ? "Scan gedruckt" : (d.error || "Fehler"), d.ok); loadDashboardAndJobs();
 };
@@ -1029,9 +1114,14 @@ async function loadPrinters() {
     row.querySelector(".list-sub").textContent = (p.type === "thermal" ? "Thermo · " : "Standard · ") + p.uri;
     const btns = document.createElement("div"); btns.style.cssText = "display:flex;gap:6px;";
     if (p.id !== d.active_id) {
-      const sb = document.createElement("button"); sb.className = "mini-btn"; sb.textContent = "Aktiv";
+      const sb = document.createElement("button"); sb.className = "mini-btn"; sb.textContent = "Als Standard";
       sb.onclick = async () => { await fetch("/printers/active", { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({id: p.id}) }); loadPrinters(); loadDashboardAndJobs(); };
       btns.appendChild(sb);
+    } else {
+      const badge = document.createElement("span"); badge.className = "mini-btn";
+      badge.style.cssText = "background:rgba(34,197,94,0.16);color:#16a34a;border-color:rgba(34,197,94,0.35);cursor:default;";
+      badge.textContent = "Standard ✓";
+      btns.appendChild(badge);
     }
     const db = document.createElement("button"); db.className = "mini-btn"; db.textContent = "Löschen";
     db.onclick = async () => { await fetch("/printers/" + encodeURIComponent(p.id), { method: "DELETE" }); loadPrinters(); loadDashboardAndJobs(); };
@@ -1174,6 +1264,8 @@ async function loadInfo() {
 
 loadInfo(); loadSettingsUI(); loadProfiles(); loadState(); loadPrinters(); loadDashboardAndJobs();
 </script>
+<script src="/static/doc-editor.js"></script>
+<script>window.PrintHubEditor?.init();</script>
 </body>
 </html>"""
 

@@ -113,7 +113,7 @@ html, body {
 .theme-opt.active { background: #fef3c7; color: #d97706; }
 :root[data-theme="dark"] .theme-opt.active { background: #1e293b; color: #38bdf8; }
 
-.content { padding: 8px 24px 28px; max-width: 1320px; width: 100%; }
+.content { padding: 8px 24px 28px; width: 100%; max-width: none; }
 .view { display: none; }
 .view.active { display: block; }
 

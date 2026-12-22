@@ -805,6 +805,50 @@ def api_retry_job(job_id):
     return jsonify(ok=True, message=msg, job=updated)
 
 
+@bp.route("/jobs/<job_id>", methods=["DELETE"])
+def api_delete_job(job_id):
+    if not JOB_ID_RE.fullmatch(job_id):
+        return jsonify(ok=False, error="Invalid ID"), 400
+    hist = load_history()
+    new_hist = [x for x in hist if x.get("id") != job_id]
+    if len(new_hist) == len(hist):
+        return jsonify(ok=False, error="Job not found"), 404
+    p = get_history_pdf_path(job_id)
+    if os.path.exists(p):
+        try:
+            os.remove(p)
+        except OSError:
+            pass
+    save_history_list(new_hist)
+    return jsonify(ok=True, remaining=len(new_hist))
+
+
+@bp.route("/jobs/clear", methods=["POST"])
+def api_clear_jobs():
+    body = request.get_json(silent=True) or {}
+    mode = body.get("mode", "all")
+    hist = load_history()
+    kept = []
+    removed = 0
+    for item in hist:
+        st = str(item.get("status", "completed"))
+        should_remove = (mode == "all") or (st in ("completed", "failed", "cancelled"))
+        if should_remove:
+            jid = str(item.get("id", ""))
+            if JOB_ID_RE.fullmatch(jid):
+                p = get_history_pdf_path(jid)
+                if os.path.exists(p):
+                    try:
+                        os.remove(p)
+                    except OSError:
+                        pass
+            removed += 1
+        else:
+            kept.append(item)
+    save_history_list(kept)
+    return jsonify(ok=True, removed=removed, remaining=len(kept))
+
+
 @bp.route("/history", methods=["GET"])
 def get_history():
     return jsonify(history=load_history())
