@@ -278,6 +278,20 @@ HTML = """<!doctype html>
           <div style="font-size:13px;color:var(--muted);margin-bottom:12px;line-height:1.5;">
             Tipp für beste Qualität: Scanne direkt mit der <b>iPhone-Dateien-/Notizen-App</b> (<i>⋯ → Dokumente scannen</i>) oder auf Android mit <b>Google Drive / OSS Document Scanner</b> und lade das PDF oder Foto hier hoch.
           </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+            <button type="button" class="btn btn-primary" id="jscStartCamBtn">Kamera starten (jscanify / OpenCV)</button>
+          </div>
+          <div id="jscCamWrap" style="display:none;margin-bottom:14px;">
+            <div style="position:relative;border-radius:14px;overflow:hidden;background:#000;width:100%;aspect-ratio:3/4;max-height:68vh;margin:0 auto;">
+              <video id="jscCamVideo" autoplay playsinline webkit-playsinline muted style="position:absolute;top:0;left:0;width:100%;height:100%;min-width:100%;min-height:100%;object-fit:cover;display:block;"></video>
+              <canvas id="jscCamOverlay" style="position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;"></canvas>
+              <div id="jscCamStatus" style="position:absolute;left:10px;right:10px;top:10px;padding:8px 12px;border-radius:10px;background:rgba(15,23,42,0.82);color:#fff;font-size:12.5px;font-weight:600;text-align:center;">Initialisiere...</div>
+            </div>
+            <div style="display:flex;justify-content:center;gap:10px;margin-top:10px;">
+              <button type="button" class="btn btn-primary" id="jscShutterBtn" style="border-radius:999px;padding:12px 26px;">Aufnehmen</button>
+              <button type="button" class="btn btn-secondary" id="jscStopCamBtn">Schließen</button>
+            </div>
+          </div>
           <label class="file-btn" for="scanInput">
             <span>Scan, PDF oder Foto auswählen</span>
             <small id="scanFname">Optional mit automatischem Zuschnitt, Schatten-Entfernung &amp; S/W-Dokumentmodus</small>
@@ -298,7 +312,8 @@ HTML = """<!doctype html>
             <canvas id="docEditCanvas" style="max-width:100%;max-height:62vh;display:block;margin:0 auto;touch-action:none;"></canvas>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
-            <button type="button" class="btn btn-secondary" id="edCropBtn" style="flex:1;min-width:130px;">Zuschneiden</button>
+            <button type="button" class="btn btn-secondary" id="edAutoCropBtn">Auto-Kanten (OpenCV)</button>
+            <button type="button" class="btn btn-secondary" id="edCropBtn" style="flex:1;min-width:120px;">Zuschneiden</button>
             <button type="button" class="btn btn-secondary" id="edRotLBtn">↶ 90°</button>
             <button type="button" class="btn btn-secondary" id="edRotRBtn">↷ 90°</button>
           </div>
@@ -626,6 +641,7 @@ function showView(v, sub) {
   document.getElementById("pageTitle").textContent = t;
   document.getElementById("pageSub").textContent = s;
   closeMenu();
+  if (v !== "scan") window.PrintHubEditor?.stopCamera?.();
   if (v === "print" && sub === "doc") switchPrintSub("doc");
   if (v === "print" && sub === "labels") switchPrintSub("labels");
   if (v === "queue" || v === "history" || v === "dashboard") loadDashboardAndJobs();

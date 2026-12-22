@@ -452,6 +452,9 @@ def test_static_assets_and_printer_model_image_resolution(client):
     for asset in (
         "/static/dashboard.css",
         "/static/icons.js",
+        "/static/doc-editor.js",
+        "/static/vendor/jscanify.js",
+        "/static/vendor/opencv.js",
         "/static/img/epson-ecotank.png",
         "/static/img/brother-ql820nwb.png",
         "/static/img/zebra-zd220.png",

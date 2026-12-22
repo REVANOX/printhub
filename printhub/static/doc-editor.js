@@ -350,12 +350,220 @@
     window.addEventListener("mouseup", up); window.addEventListener("touchend", up);
   }
 
+  let jscanifyPromise = null;
+  let camStream = null;
+  let camTimer = null;
+  let lastJscCorners = null; // normalized 0..1 [{x,y} x4] TL,TR,BR,BL
+
+  function loadScript(src) {
+    return new Promise((resolve, reject) => {
+      const ex = document.querySelector(`script[src="${src}"]`);
+      if (ex) { if (ex.dataset.loaded === "1") return resolve(); ex.addEventListener("load", resolve); ex.addEventListener("error", reject); return; }
+      const s = document.createElement("script");
+      s.src = src; s.async = true;
+      s.onload = () => { s.dataset.loaded = "1"; resolve(); };
+      s.onerror = () => reject(new Error("Fehler beim Laden von " + src));
+      document.head.appendChild(s);
+    });
+  }
+
+  function ensureJscanify(statusCb) {
+    if (window.jscanify && window.cv && window.cv.Mat) return Promise.resolve(new window.jscanify());
+    if (jscanifyPromise) return jscanifyPromise;
+    jscanifyPromise = (async () => {
+      statusCb?.("Lade lokale OpenCV-Engine (einmalig)...");
+      await loadScript("/static/vendor/jscanify.js");
+      await loadScript("/static/vendor/opencv.js");
+      if (!window.cv || !window.cv.Mat) {
+        await new Promise((resolve) => {
+          const check = () => {
+            if (window.cv && window.cv.Mat) return resolve();
+            setTimeout(check, 60);
+          };
+          if (window.cv) window.cv.onRuntimeInitialized = resolve;
+          check();
+        });
+      }
+      return new window.jscanify();
+    })().catch((err) => { jscanifyPromise = null; throw err; });
+    return jscanifyPromise;
+  }
+
+  function detectCornersOnCanvas(scanner, canvas) {
+    const maxW = 360;
+    const scale = Math.min(1, maxW / Math.max(1, canvas.width));
+    const dw = Math.max(60, Math.round(canvas.width * scale));
+    const dh = Math.max(60, Math.round(canvas.height * scale));
+    const tmp = document.createElement("canvas");
+    tmp.width = dw; tmp.height = dh;
+    tmp.getContext("2d").drawImage(canvas, 0, 0, dw, dh);
+    let mat = null, contour = null;
+    try {
+      mat = window.cv.imread(tmp);
+      contour = scanner.findPaperContour(mat);
+      if (!contour) return null;
+      const pts = scanner.getCornerPoints(contour, mat);
+      const { topLeftCorner: tl, topRightCorner: tr, bottomRightCorner: br, bottomLeftCorner: bl } = pts || {};
+      if (!tl || !tr || !br || !bl) return null;
+      const area = Math.abs(
+        (tl.x * tr.y - tr.x * tl.y) +
+        (tr.x * br.y - br.x * tr.y) +
+        (br.x * bl.y - bl.x * br.y) +
+        (bl.x * tl.y - tl.x * bl.y)
+      ) / 2;
+      if (area < dw * dh * 0.12) return null;
+      return [
+        { x: Math.max(0.005, Math.min(0.995, tl.x / dw)), y: Math.max(0.005, Math.min(0.995, tl.y / dh)) },
+        { x: Math.max(0.005, Math.min(0.995, tr.x / dw)), y: Math.max(0.005, Math.min(0.995, tr.y / dh)) },
+        { x: Math.max(0.005, Math.min(0.995, br.x / dw)), y: Math.max(0.005, Math.min(0.995, br.y / dh)) },
+        { x: Math.max(0.005, Math.min(0.995, bl.x / dw)), y: Math.max(0.005, Math.min(0.995, bl.y / dh)) },
+      ];
+    } catch (_e) {
+      return null;
+    } finally {
+      if (contour) contour.delete();
+      if (mat) mat.delete();
+    }
+  }
+
+  function stopCamera() {
+    if (camTimer) { clearInterval(camTimer); camTimer = null; }
+    if (camStream) { camStream.getTracks().forEach((t) => t.stop()); camStream = null; }
+    const wrap = $("jscCamWrap");
+    if (wrap) wrap.style.display = "none";
+  }
+
+  function drawCamOverlay(normCorners) {
+    const ov = $("jscCamOverlay"), v = $("jscCamVideo");
+    if (!ov || !v || !v.videoWidth) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const ow = Math.max(1, Math.round((ov.clientWidth || v.clientWidth || v.videoWidth) * dpr));
+    const oh = Math.max(1, Math.round((ov.clientHeight || v.clientHeight || v.videoHeight) * dpr));
+    if (ov.width !== ow || ov.height !== oh) { ov.width = ow; ov.height = oh; }
+    const ctx = ov.getContext("2d");
+    ctx.clearRect(0, 0, ow, oh);
+    if (!normCorners) return;
+    const vw = v.videoWidth, vh = v.videoHeight;
+    const sc = Math.max(ow / vw, oh / vh);
+    const ox = (ow - vw * sc) / 2, oy = (oh - vh * sc) / 2;
+    const pts = normCorners.map((c) => ({ x: c.x * vw * sc + ox, y: c.y * vh * sc + oy }));
+    ctx.fillStyle = "rgba(34, 197, 94, 0.16)";
+    ctx.strokeStyle = "#22c55e";
+    ctx.lineWidth = Math.max(3, ow * 0.006);
+    ctx.beginPath();
+    pts.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+    pts.forEach((p) => { ctx.fillStyle = "#22c55e"; ctx.beginPath(); ctx.arc(p.x, p.y, Math.max(6, ow * 0.012), 0, Math.PI * 2); ctx.fill(); });
+  }
+
+  async function startCamera() {
+    const st = $("jscCamStatus"), wrap = $("jscCamWrap");
+    if (!wrap) return;
+    stopCamera();
+    wrap.style.display = "block";
+    const setSt = (t) => { if (st) st.textContent = t; };
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setSt("Kamera erfordert HTTPS oder localhost.");
+      return;
+    }
+    try {
+      const scanner = await ensureJscanify(setSt);
+      setSt("Starte Kamera...");
+      const portrait = window.innerHeight > window.innerWidth;
+      camStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: "environment", width: { ideal: portrait ? 1080 : 1920 }, height: { ideal: portrait ? 1440 : 1080 } },
+        audio: false,
+      });
+      const v = $("jscCamVideo");
+      v.srcObject = camStream;
+      await v.play();
+      lastJscCorners = null;
+      setSt("Dokument ins Bild halten & Auslöser drücken");
+      const frame = document.createElement("canvas");
+      camTimer = setInterval(() => {
+        if (!camStream || !v.videoWidth || v.readyState < 2) return;
+        const tw = 360, th = Math.max(120, Math.round((tw * v.videoHeight) / v.videoWidth));
+        frame.width = tw; frame.height = th;
+        frame.getContext("2d").drawImage(v, 0, 0, tw, th);
+        const found = detectCornersOnCanvas(scanner, frame);
+        lastJscCorners = found;
+        drawCamOverlay(found);
+        setSt(found ? "Dokumentkanten erkannt (OpenCV) – Auslöser drücken" : "Dokument ins Bild halten (Kanten sichtbar)");
+      }, 160);
+    } catch (err) {
+      setSt("Fehler: " + (err.message || err.name));
+    }
+  }
+
+  function loadCanvasIntoEditor(canvas, initialCorners) {
+    srcImg = canvas;
+    if (initialCorners && initialCorners.length === 4) {
+      corners = initialCorners.map((c) => ({ x: c.x, y: c.y }));
+    } else {
+      resetCorners();
+    }
+    rotDeg = 0; filterMode = "original"; brightness = 0; contrast = 0; cropMode = false;
+    if ($("edFilter")) $("edFilter").value = "original";
+    if ($("edBright")) { $("edBright").value = "0"; $("edBrightVal").textContent = "0"; }
+    if ($("edContrast")) { $("edContrast").value = "0"; $("edContrastVal").textContent = "0"; }
+    if ($("docEditorCard")) $("docEditorCard").style.display = "block";
+    if ($("scanPrintBtn")) $("scanPrintBtn").disabled = false;
+    if ($("scanDlBtn")) $("scanDlBtn").disabled = false;
+    render();
+    $("docEditorCard")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+
+  async function captureCamera() {
+    const v = $("jscCamVideo");
+    if (!v || !v.videoWidth) return;
+    const raw = document.createElement("canvas");
+    raw.width = v.videoWidth; raw.height = v.videoHeight;
+    raw.getContext("2d").drawImage(v, 0, 0);
+    let detected = lastJscCorners;
+    try {
+      const scanner = await ensureJscanify();
+      detected = detectCornersOnCanvas(scanner, raw) || detected;
+    } catch (_e) {}
+    stopCamera();
+    loadCanvasIntoEditor(raw, detected);
+    if ($("scanFname")) $("scanFname").textContent = detected ? "Kamera-Scan mit OpenCV-Kanten" : "Kamera-Scan (Kanten manuell anpassen)";
+  }
+
+  async function autoDetectCurrentEdges() {
+    if (!srcImg) return;
+    const btn = $("edAutoCropBtn");
+    if (btn) btn.textContent = "Suche...";
+    try {
+      const scanner = await ensureJscanify((msg) => window.toast?.(msg, true));
+      const found = detectCornersOnCanvas(scanner, srcImg);
+      if (found) {
+        corners = found;
+        cropMode = false;
+        render();
+        window.toast?.("Dokumentkanten per OpenCV erkannt!", true);
+      } else {
+        cropMode = true;
+        render();
+        window.toast?.("Keine klaren Kanten gefunden – bitte manuell ziehen.", false);
+      }
+    } catch (err) {
+      window.toast?.("OpenCV-Fehler: " + (err.message || err), false);
+    } finally {
+      if (btn) btn.textContent = "Auto-Kanten (OpenCV)";
+    }
+  }
+
   window.PrintHubEditor = {
     loadImageFile,
     hasActive: () => !!srcImg,
     submitEdited,
+    stopCamera,
     init() {
       initDrag();
+      $("jscStartCamBtn")?.addEventListener("click", startCamera);
+      $("jscStopCamBtn")?.addEventListener("click", stopCamera);
+      $("jscShutterBtn")?.addEventListener("click", captureCamera);
+      $("edAutoCropBtn")?.addEventListener("click", autoDetectCurrentEdges);
       $("edCropBtn")?.addEventListener("click", () => { cropMode = !cropMode; render(); });
       $("edRotLBtn")?.addEventListener("click", () => { rotDeg = (rotDeg - 90) % 360; cropMode = false; render(); });
       $("edRotRBtn")?.addEventListener("click", () => { rotDeg = (rotDeg + 90) % 360; cropMode = false; render(); });
