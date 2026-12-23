@@ -25,8 +25,7 @@ HTML = """<!doctype html>
     <nav class="sb-nav">
       <button class="nav-item active" data-view="dashboard"><span class="nav-left"><span data-ico="dashboard"></span><span>Dashboard</span></span></button>
       <button class="nav-item" data-view="print"><span class="nav-left"><span data-ico="printer"></span><span>Drucken</span></span></button>
-      <button class="nav-item" data-view="scan"><span class="nav-left"><span data-ico="camera"></span><span>Dokument scannen</span></span></button>
-      <button class="nav-item" data-view="docs"><span class="nav-left"><span data-ico="file"></span><span>Dokumente &amp; OCR</span></span></button>
+      <button class="nav-item" data-view="docs"><span class="nav-left"><span data-ico="file"></span><span>Dokumente &amp; Paperless</span></span></button>
       <button class="nav-item" data-view="queue"><span class="nav-left"><span data-ico="queue"></span><span>Druckwarteschlange</span></span><span class="nav-badge" id="queueBadge">0</span></button>
       <button class="nav-item" data-view="history"><span class="nav-left"><span data-ico="history"></span><span>Druckhistorie</span></span></button>
       <button class="nav-item" data-view="profiles"><span class="nav-left"><span data-ico="profiles"></span><span>Druckprofile</span></span></button>
@@ -142,7 +141,7 @@ HTML = """<!doctype html>
             <div class="quick-grid">
               <button class="q-tile blue" data-nav="print" data-sub="doc"><span data-ico="upload" data-sz="24"></span><b>Dokument hochladen</b><small>Drag &amp; Drop oder klicken</small></button>
               <button class="q-tile green" data-nav="print" data-sub="labels"><span data-ico="barcode" data-sz="24"></span><b>Etikett-Layout</b><small>A6 / A5 / 100×150 mm</small></button>
-              <button class="q-tile purple" data-nav="scan"><span data-ico="camera" data-sz="24"></span><b>Mit Kamera scannen</b><small>(Smartphone)</small></button>
+              <button class="q-tile purple" data-nav="docs"><span data-ico="file" data-sz="24"></span><b>Paperless &amp; Dokumente</b><small>ansehen &amp; drucken</small></button>
               <button class="q-tile amber" data-nav="profiles"><span data-ico="settings" data-sz="24"></span><b>Druckprofile</b><small>verwalten</small></button>
             </div>
           </div>
@@ -272,112 +271,52 @@ HTML = """<!doctype html>
         </div>
       </section>
 
-      <!-- 3. SMART DOCUMENT SCANNER (PHASE 1) -->
-      <section class="view" id="view-scan">
-        <div class="card card-gap">
-          <div class="card-head">
-            <div class="card-title"><span data-ico="camera" data-sz="18"></span><span>Smart Document Scanner</span></div>
-            <span style="font-size:11.5px;color:var(--muted);">100 % lokal · OpenCV.js</span>
-          </div>
-          <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
-            <label for="scanCamInput" class="btn btn-primary" style="cursor:pointer;display:inline-flex;align-items:center;gap:8px;margin:0;">
-              Foto aufnehmen (HD-Kamera)
-            </label>
-            <input id="scanCamInput" type="file" accept="image/*" capture="environment" style="display:none;">
-            <label for="scanInput" class="btn btn-secondary" style="cursor:pointer;display:inline-flex;align-items:center;gap:8px;margin:0;">
-              Aus Galerie / PDF wählen
-            </label>
-            <button type="button" class="btn btn-secondary" id="jscStartCamBtn">Live-Vorschau (BETA)</button>
-          </div>
-          <div id="jscCamWrap" style="display:none;margin-bottom:14px;">
-            <div style="position:relative;border-radius:14px;overflow:hidden;background:#000;width:100%;aspect-ratio:3/4;max-height:68vh;margin:0 auto;">
-              <video id="jscCamVideo" autoplay playsinline webkit-playsinline muted style="position:absolute;top:0;left:0;width:100%;height:100%;min-width:100%;min-height:100%;object-fit:cover;display:block;"></video>
-              <canvas id="jscCamOverlay" style="position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;"></canvas>
-              <div id="jscCamStatus" style="position:absolute;left:10px;right:10px;top:10px;padding:8px 12px;border-radius:10px;background:rgba(15,23,42,0.82);color:#fff;font-size:12.5px;font-weight:600;text-align:center;">Initialisiere...</div>
-            </div>
-            <div style="display:flex;justify-content:center;gap:10px;margin-top:10px;flex-wrap:wrap;">
-              <button type="button" class="btn btn-primary" id="jscHdPhotoBtn" style="border-radius:999px;padding:12px 24px;">HD-Foto aufnehmen</button>
-              <button type="button" class="btn btn-secondary" id="jscStopCamBtn">Schließen</button>
-            </div>
-          </div>
-          <input id="scanInput" type="file" accept="image/*,.pdf" multiple style="display:none;">
-          <small id="scanFname" style="color:var(--muted);display:block;">Primäre Aufnahme nutzt die volle Kamera-Auflösung (EXIF-korrigiert, kein Video-Frame).</small>
-          <div class="opts" style="display:none;">
-            <label><input type="checkbox" id="scanCrop" checked> <span>Zuschnitt</span></label>
-            <label><input type="checkbox" id="scanEnhance" checked> <span>Verbessern</span></label>
-            <label><input type="checkbox" id="scanBw" checked> <span>S/W</span></label>
-          </div>
-        </div>
-        <div class="card card-gap" id="docEditorCard" style="display:none;">
-          <div class="card-head">
-            <div class="card-title">Dokument-Editor (Original getrennt erhalten)</div>
-            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
-              <select id="edDetectEngine" style="width:auto;padding:4px 8px;font-size:12px;">
-                <option value="opencv">OpenCV (800px)</option>
-                <option value="jscanify">jscanify</option>
-              </select>
-              <button type="button" class="mini-btn" id="edResetBtn">Zurücksetzen</button>
-            </div>
-          </div>
-          <div id="edPagesStrip" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;"></div>
-          <div style="border-radius:12px;overflow:hidden;border:1px solid var(--border);background:#0f172a;text-align:center;">
-            <canvas id="docEditCanvas" style="max-width:100%;max-height:62vh;display:block;margin:0 auto;touch-action:none;"></canvas>
-          </div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
-            <button type="button" class="btn btn-secondary" id="edAutoCropBtn">Auto-Kanten</button>
-            <button type="button" class="btn btn-secondary" id="edCropBtn" style="flex:1;min-width:140px;">Ecken / Zuschneiden</button>
-            <button type="button" class="btn btn-secondary" id="edRotLBtn">↶ 90°</button>
-            <button type="button" class="btn btn-secondary" id="edRotRBtn">↷ 90°</button>
-          </div>
-          <div class="form-grid" style="margin-top:12px;">
-            <div class="field">
-              <label>Ausgabemodus</label>
-              <select id="edFilter">
-                <option value="gray" selected>Graustufen (Schattenkorrektur)</option>
-                <option value="original">Farbe (Original)</option>
-                <option value="bw">Schwarz-Weiß (Adaptiv)</option>
-              </select>
-            </div>
-            <div class="field">
-              <label>Helligkeit (<span id="edBrightVal">0</span>)</label>
-              <input type="range" id="edBright" min="-60" max="60" value="0">
-            </div>
-            <div class="field">
-              <label>Kontrast (<span id="edContrastVal">0</span>)</label>
-              <input type="range" id="edContrast" min="-60" max="80" value="0">
-            </div>
-          </div>
-        </div>
-        <div class="card card-gap preview-box" id="scanPrevCard" style="display:none">
-          <div class="card-head"><div class="card-title">Vorschau (PDF)</div><span id="scanPageCount"></span></div>
-          <img id="scanPrevImg" alt="Scan preview">
-        </div>
-        <div style="display:flex;gap:10px;flex-wrap:wrap;">
-          <button class="btn btn-primary" id="scanPrintBtn" disabled>Scan drucken</button>
-          <button class="btn btn-secondary" id="scanDlBtn" disabled>Als PDF speichern</button>
-          <button class="btn btn-secondary" id="scanArchiveBtn" disabled>Im Archiv speichern</button>
-          <button class="btn btn-secondary" id="scanPaperlessBtn" disabled>An Paperless senden</button>
-        </div>
-      </section>
-
-      <!-- 3b. LOCAL DOCUMENT ARCHIVE, PDF TOOLS & OCR -->
+      <!-- 3. PAPERLESS-NGX & LOCAL DOCUMENT ARCHIVE -->
       <section class="view" id="view-docs">
-        <div class="card card-gap">
-          <div class="card-head">
-            <div class="card-title"><span data-ico="file" data-sz="18"></span><span>Lokales Dokumentenarchiv, PDF-Werkzeuge &amp; OCR</span></div>
-            <div style="display:flex;gap:8px;flex-wrap:wrap;">
-              <label class="btn btn-primary" for="docArchUpload" style="margin:0;cursor:pointer;">+ Dokument hochladen</label>
-              <input id="docArchUpload" type="file" accept=".pdf,image/*" multiple style="display:none;">
-              <button class="btn btn-secondary" id="docMergeBtn" type="button">Ausgewählte zusammenführen</button>
-            </div>
-          </div>
-          <div class="form-grid" style="margin-top:0;">
-            <div class="field"><label>Suche (Titel, Dateiname, OCR-Text)</label><input type="text" id="docSearchInput" placeholder="z. B. Rechnung, DHL, 2026..."></div>
-            <div class="field"><label>Sortierung</label><select id="docSortSel"><option value="newest">Neueste zuerst</option><option value="oldest">Älteste zuerst</option><option value="name">Name (A–Z)</option></select></div>
-          </div>
-          <div id="docOcrHint" style="font-size:12px;color:var(--muted);margin-top:8px;"></div>
+        <div class="subtabs">
+          <button class="subtab active" id="subPaperlessBtn">Paperless-ngx</button>
+          <button class="subtab" id="subLocalDocsBtn">Lokales Archiv &amp; OCR</button>
         </div>
-        <div id="docArchiveList" style="display:grid;gap:12px;"></div>
+
+        <div id="panelPaperless">
+          <div class="card card-gap">
+            <div class="card-head">
+              <div class="card-title"><span data-ico="file" data-sz="18"></span><span>Dokumente aus Paperless-ngx</span></div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button class="mini-btn" id="plRefreshBtn" type="button">Aktualisieren</button>
+              </div>
+            </div>
+            <div class="form-grid" style="margin-top:0;">
+              <div class="field" style="grid-column:1/-1;"><label>Paperless durchsuchen</label><input type="text" id="plSearchInput" placeholder="z. B. Rechnung, Vertrag, DHL..."></div>
+            </div>
+            <div id="plDocsHint" style="font-size:12px;color:var(--muted);margin-top:8px;"></div>
+          </div>
+          <div id="paperlessDocList" style="display:grid;gap:12px;"></div>
+          <div id="plPager" style="display:none;gap:8px;justify-content:center;margin-top:14px;">
+            <button class="mini-btn" id="plPrevBtn" type="button">← Zurück</button>
+            <span id="plPageInfo" style="font-size:12.5px;color:var(--muted);align-self:center;"></span>
+            <button class="mini-btn" id="plNextBtn" type="button">Weiter →</button>
+          </div>
+        </div>
+
+        <div id="panelLocalDocs" style="display:none;">
+          <div class="card card-gap">
+            <div class="card-head">
+              <div class="card-title"><span data-ico="file" data-sz="18"></span><span>Lokales Dokumentenarchiv, PDF-Werkzeuge &amp; OCR</span></div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <label class="btn btn-primary" for="docArchUpload" style="margin:0;cursor:pointer;">+ Dokument hochladen</label>
+                <input id="docArchUpload" type="file" accept=".pdf,image/*" multiple style="display:none;">
+                <button class="btn btn-secondary" id="docMergeBtn" type="button">Ausgewählte zusammenführen</button>
+              </div>
+            </div>
+            <div class="form-grid" style="margin-top:0;">
+              <div class="field"><label>Suche (Titel, Dateiname, OCR-Text)</label><input type="text" id="docSearchInput" placeholder="z. B. Rechnung, DHL, 2026..."></div>
+              <div class="field"><label>Sortierung</label><select id="docSortSel"><option value="newest">Neueste zuerst</option><option value="oldest">Älteste zuerst</option><option value="name">Name (A–Z)</option></select></div>
+            </div>
+            <div id="docOcrHint" style="font-size:12px;color:var(--muted);margin-top:8px;"></div>
+          </div>
+          <div id="docArchiveList" style="display:grid;gap:12px;"></div>
+        </div>
       </section>
 
       <!-- 4. QUEUE -->
@@ -680,8 +619,7 @@ sbBackdrop.onclick = closeMenu;
 const VIEW_TITLES = {
   dashboard: ["Willkommen bei PrintHub!", "Deine zentrale Drucklösung – lokal, sicher und flexibel."],
   print: ["Drucken", "Versandetiketten, Thermodruck und A4-Dokumente."],
-  scan: ["Dokument scannen", "HD-Fotoscanner, OpenCV-Kantenerkennung, Perspektivkorrektur & Multi-Seiten-PDF."],
-  docs: ["Dokumente & OCR", "Lokales Archiv, PDF-Werkzeuge (Merge/Split/Rotate) & Tesseract OCR (DE/EN)."],
+  docs: ["Dokumente & Paperless", "Paperless-ngx Dokumente ansehen & drucken sowie lokales PDF-Archiv."],
   queue: ["Druckwarteschlange", "Aktive CUPS-Aufträge und laufende Jobs."],
   history: ["Druckhistorie", "Vergangene Druckaufträge, Downloads & Wiederholen."],
   profiles: ["Druckprofile", "Gespeicherte Vorlagen für Etiketten und Dokumente."],
@@ -699,13 +637,12 @@ function showView(v, sub) {
   document.getElementById("pageTitle").textContent = t;
   document.getElementById("pageSub").textContent = s;
   closeMenu();
-  if (v !== "scan") window.PrintHubEditor?.stopCamera?.();
   if (v === "print" && sub === "doc") switchPrintSub("doc");
   if (v === "print" && sub === "labels") switchPrintSub("labels");
   if (v === "queue" || v === "history" || v === "dashboard") loadDashboardAndJobs();
   if (v === "profiles") loadProfiles();
   if (v === "printers") loadPrinters();
-  if (v === "docs") loadDocuments();
+  if (v === "docs") { loadPaperlessDocs(); loadDocuments(); }
   if (v === "stats") loadStatsView();
   if (v === "ha") loadHaStatus();
 }
@@ -1083,76 +1020,74 @@ document.getElementById("docPrintBtn").onclick = async () => {
   toast(d.ok ? "Dokument gedruckt" : (d.error || "Fehler"), d.ok); loadDashboardAndJobs();
 };
 
-// Fallback upload scanner
-function buildScanForm(action) {
-  const fd = new FormData(); scanFiles.forEach((f, idx) => fd.append("file_" + idx, f));
-  fd.append("autocrop", document.getElementById("scanCrop").checked ? "1" : "0");
-  fd.append("enhance", document.getElementById("scanEnhance").checked ? "1" : "0");
-  fd.append("bw", document.getElementById("scanBw").checked ? "1" : "0");
-  fd.append("action", action); return fd;
+let plPage = 1;
+function switchDocsSub(which) {
+  document.getElementById("subPaperlessBtn").classList.toggle("active", which === "paperless");
+  document.getElementById("subLocalDocsBtn").classList.toggle("active", which === "local");
+  document.getElementById("panelPaperless").style.display = which === "paperless" ? "block" : "none";
+  document.getElementById("panelLocalDocs").style.display = which === "local" ? "block" : "none";
 }
-async function updateScanPreview() {
-  if (!scanFiles.length) return;
-  const d = await (await fetch("/scan/process", { method: "POST", body: buildScanForm("preview") })).json();
-  if (d.ok) { document.getElementById("scanPrevImg").src = "data:image/png;base64," + d.preview; document.getElementById("scanPageCount").textContent = d.pages + " Seite(n)"; document.getElementById("scanPrevCard").style.display = "block"; }
-}
-document.getElementById("scanInput").onchange = async (e) => {
-  const files = Array.from(e.target.files || []);
-  const isImg = (f) => (f.type && f.type.startsWith("image/")) || /\\.(jpe?g|png|webp|bmp|gif|tiff?)$/i.test(f.name || "");
-  const imgs = files.filter(isImg);
-  const pdfs = files.filter(f => !isImg(f));
-  if (imgs.length && window.PrintHubEditor) {
-    await window.PrintHubEditor.addImageFiles(imgs);
-    document.getElementById("scanFname").textContent = imgs.length + " Foto(s) im Editor geladen";
-    document.getElementById("scanPrevCard").style.display = "none";
+document.getElementById("subPaperlessBtn").onclick = () => { switchDocsSub("paperless"); loadPaperlessDocs(); };
+document.getElementById("subLocalDocsBtn").onclick = () => { switchDocsSub("local"); loadDocuments(); };
+
+window.loadPaperlessDocs = async function() {
+  const q = document.getElementById("plSearchInput")?.value.trim() || "";
+  const box = document.getElementById("paperlessDocList");
+  const hint = document.getElementById("plDocsHint");
+  const pager = document.getElementById("plPager");
+  try {
+    const d = await (await fetch(`/api/paperless/documents?q=${encodeURIComponent(q)}&page=${plPage}`)).json();
+    if (!d.configured) {
+      if (hint) hint.textContent = "Paperless-ngx ist noch nicht verbunden.";
+      pager.style.display = "none";
+      box.innerHTML = `<div class="card"><div style="font-weight:700;margin-bottom:6px;">Paperless-ngx verbinden</div><div style="font-size:13px;color:var(--muted);margin-bottom:10px;">Hinterlege deine Paperless-URL und deinen API-Token in den Einstellungen, um deine Dokumente hier direkt zu sehen und zu drucken.</div><button class="btn btn-primary" type="button" onclick="showView('settings')">Zu den Einstellungen</button></div>`;
+      return;
+    }
+    if (!d.ok) {
+      if (hint) hint.textContent = "Verbindungsfehler: " + (d.error || "Unbekannt");
+      pager.style.display = "none";
+      box.innerHTML = `<div class="card" style="color:var(--muted);">Paperless-Dokumente konnten nicht geladen werden (${d.error || "Fehler"}).</div>`;
+      return;
+    }
+    if (hint) hint.textContent = `${d.count || 0} Dokument(e) in Paperless-ngx gefunden.`;
+    box.innerHTML = "";
+    if (!d.documents || !d.documents.length) {
+      box.innerHTML = '<div class="card" style="color:var(--muted);">Keine Dokumente gefunden.</div>';
+      pager.style.display = "none";
+      return;
+    }
+    d.documents.forEach(doc => {
+      const card = document.createElement("div"); card.className = "card";
+      card.innerHTML = `<div style="display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap;"><img src="/api/paperless/documents/${encodeURIComponent(doc.id)}/thumb" onerror="this.style.display='none'" style="width:56px;height:76px;object-fit:cover;border-radius:8px;border:1px solid var(--border);flex-shrink:0;"><div style="flex:1;min-width:200px;"><div style="font-weight:700;font-size:15px;" class="pt"></div><div style="font-size:12px;color:var(--muted);margin-top:2px;">${doc.created || ""} · ${doc.page_count || 1} Seite(n)${doc.original_file_name ? " · " + doc.original_file_name : ""}</div><div class="pl-btns" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px;"></div></div></div>`;
+      card.querySelector(".pt").textContent = doc.title;
+      const btns = card.querySelector(".pl-btns");
+      const addB = (txt, fn) => { const b = document.createElement("button"); b.type="button"; b.className="mini-btn"; b.textContent=txt; b.onclick=fn; btns.appendChild(b); };
+      addB("Drucken", async () => {
+        toast("Sende an Drucker...");
+        const r = await (await fetch(`/api/paperless/documents/${encodeURIComponent(doc.id)}/print`, {method:"POST",headers:{"Content-Type":"application/json"},body:"{}"})).json();
+        toast(r.ok ? "Gedruckt" : (r.error || "Fehler"), r.ok);
+        loadDashboardAndJobs();
+      });
+      const prevA = document.createElement("a"); prevA.className="mini-btn"; prevA.style.textDecoration="none"; prevA.target="_blank"; prevA.href=`/api/paperless/documents/${encodeURIComponent(doc.id)}/download?inline=1`; prevA.textContent="Ansehen"; btns.appendChild(prevA);
+      const dlA = document.createElement("a"); dlA.className="mini-btn"; dlA.style.textDecoration="none"; dlA.href=`/api/paperless/documents/${encodeURIComponent(doc.id)}/download`; dlA.textContent="PDF"; btns.appendChild(dlA);
+      addB("Ins lokale Archiv", async () => {
+        const r = await (await fetch(`/api/paperless/documents/${encodeURIComponent(doc.id)}/import`, {method:"POST"})).json();
+        toast(r.ok ? "Im lokalen Archiv gespeichert" : (r.error || "Fehler"), r.ok);
+      });
+      box.appendChild(card);
+    });
+    pager.style.display = (d.has_prev || d.has_next) ? "flex" : "none";
+    document.getElementById("plPrevBtn").disabled = !d.has_prev;
+    document.getElementById("plNextBtn").disabled = !d.has_next;
+    document.getElementById("plPageInfo").textContent = `Seite ${plPage}`;
+  } catch (e) {
+    if (hint) hint.textContent = "Fehler beim Laden der Paperless-Dokumente.";
   }
-  scanFiles = pdfs;
-  const hasAny = (imgs.length > 0) || scanFiles.length > 0 || (window.PrintHubEditor && window.PrintHubEditor.hasActive());
-  document.getElementById("scanPrintBtn").disabled = !hasAny;
-  document.getElementById("scanDlBtn").disabled = !hasAny;
-  document.getElementById("scanArchiveBtn").disabled = !hasAny;
-  document.getElementById("scanPaperlessBtn").disabled = !hasAny;
-  if (scanFiles.length) {
-    document.getElementById("scanFname").textContent = scanFiles.length + " PDF(s) gewählt";
-    updateScanPreview();
-  } else if (!imgs.length) {
-    document.getElementById("scanFname").textContent = "Optional mit automatischem Zuschnitt, Schatten-Entfernung & S/W-Dokumentmodus";
-    document.getElementById("scanPrevCard").style.display = "none";
-  }
-  e.target.value = "";
 };
-["scanCrop","scanEnhance","scanBw"].forEach(id => document.getElementById(id).onchange = updateScanPreview);
-document.getElementById("scanDlBtn").onclick = async () => {
-  if (!scanFiles.length && window.PrintHubEditor && window.PrintHubEditor.hasActive()) {
-    return window.PrintHubEditor.submitEdited("download");
-  }
-  const r = await fetch("/scan/process", { method: "POST", body: buildScanForm("download") }); if (!r.ok) return;
-  const blob = await r.blob(); const u = URL.createObjectURL(blob); const a = document.createElement("a"); a.href = u; a.download = "printhub_scan.pdf"; a.click(); URL.revokeObjectURL(u);
-};
-document.getElementById("scanPrintBtn").onclick = async () => {
-  if (!scanFiles.length && window.PrintHubEditor && window.PrintHubEditor.hasActive()) {
-    return window.PrintHubEditor.submitEdited("print");
-  }
-  const d = await (await fetch("/scan/process", { method: "POST", body: buildScanForm("print") })).json();
-  toast(d.ok ? "Scan gedruckt" : (d.error || "Fehler"), d.ok); loadDashboardAndJobs();
-};
-document.getElementById("scanArchiveBtn").onclick = async () => {
-  if (!scanFiles.length && window.PrintHubEditor && window.PrintHubEditor.hasActive()) {
-    return window.PrintHubEditor.submitEdited("archive");
-  }
-  const d = await (await fetch("/scan/process", { method: "POST", body: buildScanForm("archive") })).json();
-  toast(d.ok ? "Im Archiv gespeichert" : (d.error || "Fehler"), d.ok);
-};
-document.getElementById("scanPaperlessBtn").onclick = async () => {
-  if (!scanFiles.length && window.PrintHubEditor && window.PrintHubEditor.hasActive()) {
-    return window.PrintHubEditor.submitEdited("paperless");
-  }
-  const r = await fetch("/scan/process", { method: "POST", body: buildScanForm("download") });
-  if (!r.ok) return toast("PDF-Export fehlgeschlagen", false);
-  const fd = new FormData(); fd.append("file", await r.blob(), "printhub_scan.pdf");
-  const pd = await (await fetch("/api/paperless/send", { method: "POST", body: fd })).json();
-  toast(pd.ok ? (pd.message || "An Paperless gesendet!") : (pd.error || pd.message || "Fehler"), pd.ok);
-};
+document.getElementById("plRefreshBtn").onclick = () => loadPaperlessDocs();
+document.getElementById("plSearchInput").oninput = () => { plPage = 1; clearTimeout(window._plST); window._plST = setTimeout(loadPaperlessDocs, 260); };
+document.getElementById("plPrevBtn").onclick = () => { if (plPage > 1) { plPage--; loadPaperlessDocs(); } };
+document.getElementById("plNextBtn").onclick = () => { plPage++; loadPaperlessDocs(); };
 
 async function loadProfiles() {
   const list = (await (await fetch("/profiles")).json()).profiles || [];
@@ -1442,8 +1377,6 @@ async function loadInfo() {
 
 loadInfo(); loadSettingsUI(); loadProfiles(); loadState(); loadPrinters(); loadDashboardAndJobs();
 </script>
-<script src="/static/doc-editor.js"></script>
-<script>window.PrintHubEditor?.init();</script>
 </body>
 </html>"""
 

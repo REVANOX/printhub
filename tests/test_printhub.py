@@ -578,3 +578,53 @@ def test_synthetic_scanner_benchmark_scenarios():
         assert pages == 1
         assert pdf_bytes.startswith(b"%PDF")
         assert len(prev_b64) > 100
+
+
+def test_paperless_documents_view_print_and_no_scanner_ui(client):
+    # UI has no scanner view/nav, and has Paperless documents section
+    html = client.get("/").data.decode("utf-8")
+    assert 'id="view-scan"' not in html
+    assert 'data-view="scan"' not in html
+    assert 'id="panelPaperless"' in html
+    assert "Dokumente aus Paperless-ngx" in html
+    m = re.search(r'<meta name="csrf-token" content="([^"]+)"', html)
+    hdrs = {"X-CSRF-Token": m.group(1)} if m else {}
+
+    # Unconfigured Paperless returns configured=False cleanly
+    unconf = client.get("/api/paperless/documents").get_json()
+    assert unconf["ok"] is True
+    assert unconf["configured"] is False
+
+    # Configure Paperless & add a printer
+    p_res = client.post("/printers", json={"name": "PL Printer", "uri": "192.168.1.98", "type": "standard"}, headers=hdrs).get_json()
+    assert p_res["ok"] is True, p_res
+    with patch("printhub.routes.test_paperless_connection", return_value=(True, "Verbunden (1 Dokument)")):
+        client.post("/api/paperless/test", json={"paperless_url": "http://192.168.0.131:8000", "paperless_token": "tok-123"}, headers=hdrs)
+
+    # List Paperless documents
+    sample_list = {"count": 1, "has_next": False, "has_prev": False, "documents": [{"id": 7, "title": "Stromrechnung 2026", "original_file_name": "strom.pdf", "created": "2026-12-20 10:00:00", "page_count": 2}]}
+    with patch("printhub.routes.list_paperless_documents", return_value=(True, sample_list)):
+        res = client.get("/api/paperless/documents?q=Strom").get_json()
+        assert res["ok"] is True
+        assert res["configured"] is True
+        assert res["documents"][0]["title"] == "Stromrechnung 2026"
+
+    # Build a sample PDF for download / print / import
+    doc = fitz.open()
+    doc.new_page().insert_text((30, 50), "Paperless Doc")
+    sample_pdf = doc.tobytes()
+    doc.close()
+
+    with patch("printhub.routes.fetch_paperless_document_pdf", return_value=(True, sample_pdf, "strom.pdf")):
+        dl = client.get("/api/paperless/documents/7/download?inline=1")
+        assert dl.status_code == 200
+        assert dl.data.startswith(b"%PDF")
+
+        with patch("printhub.routes.send_to_lp", return_value=(True, "queued")):
+            pr = client.post("/api/paperless/documents/7/print", json={}, headers=hdrs)
+            assert pr.status_code == 200
+            assert pr.get_json()["ok"] is True
+
+        imp = client.post("/api/paperless/documents/7/import", headers=hdrs)
+        assert imp.status_code == 200
+        assert imp.get_json()["ok"] is True

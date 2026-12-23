@@ -26,7 +26,14 @@ from printhub.documents import (
 from printhub.ha_sync import push_ha_states, send_ha_notification, validate_ha_url
 from printhub.jobs import cancel_cups_job, get_cups_active_queue, update_job_status
 from printhub.label_analyzer import analyze_document
-from printhub.paperless import send_to_paperless, test_paperless_connection, validate_paperless_url
+from printhub.paperless import (
+    fetch_paperless_document_pdf,
+    fetch_paperless_thumbnail,
+    list_paperless_documents,
+    send_to_paperless,
+    test_paperless_connection,
+    validate_paperless_url,
+)
 from printhub.pdf_engine import (
     build_doc_pdf,
     compose_batch,
@@ -1109,6 +1116,84 @@ def api_paperless_send():
         return jsonify(ok=False, error="Keine Datei angegeben"), 400
     ok, msg = send_to_paperless(url, token, f.read(), filename=f.filename or "printhub_scan.pdf", title=request.form.get("title", ""))
     return jsonify(ok=ok, message=msg), (200 if ok else 400)
+
+
+@bp.route("/api/paperless/documents", methods=["GET"])
+def api_paperless_documents():
+    s = load_settings()
+    url = validate_paperless_url(s.get("paperless_url", ""))
+    token = str(s.get("paperless_token", "")).strip()
+    if not url or not token:
+        return jsonify(ok=True, configured=False, documents=[], count=0, has_next=False, has_prev=False)
+    q = (request.args.get("q") or "").strip()
+    page = max(1, request.args.get("page", 1, type=int) or 1)
+    ok, res = list_paperless_documents(url, token, query=q, page=page, page_size=24)
+    if not ok:
+        return jsonify(ok=False, configured=True, error=res), 502
+    return jsonify(ok=True, configured=True, **res)
+
+
+@bp.route("/api/paperless/documents/<int:doc_id>/thumb", methods=["GET"])
+def api_paperless_doc_thumb(doc_id: int):
+    s = load_settings()
+    ok, data, ctype = fetch_paperless_thumbnail(s.get("paperless_url", ""), s.get("paperless_token", ""), doc_id)
+    if not ok or not data:
+        return "", 404
+    return send_file(io.BytesIO(data), mimetype=ctype)
+
+
+@bp.route("/api/paperless/documents/<int:doc_id>/download", methods=["GET"])
+def api_paperless_doc_download(doc_id: int):
+    s = load_settings()
+    ok, data, fname = fetch_paperless_document_pdf(s.get("paperless_url", ""), s.get("paperless_token", ""), doc_id)
+    if not ok:
+        return jsonify(ok=False, error=data), 502
+    inline = request.args.get("inline") == "1"
+    return send_file(io.BytesIO(data), mimetype="application/pdf", as_attachment=not inline, download_name=fname)
+
+
+@bp.route("/api/paperless/documents/<int:doc_id>/print", methods=["POST"])
+def api_paperless_doc_print(doc_id: int):
+    s = load_settings()
+    ok, data, fname = fetch_paperless_document_pdf(s.get("paperless_url", ""), s.get("paperless_token", ""), doc_id)
+    if not ok or not isinstance(data, (bytes, bytearray)):
+        return jsonify(ok=False, error=str(data)), 502
+    body = request.get_json(silent=True) or {}
+    pid = body.get("printer_id") or request.form.get("printer_id")
+    printer = get_printer_by_id(pid) if pid else get_active_printer()
+    if not printer:
+        return jsonify(ok=False, error="Kein Drucker konfiguriert"), 400
+    bw = bool(body.get("bw", False))
+    copies = max(1, min(20, int(body.get("copies") or 1)))
+    media = str(body.get("media") or "A4")
+    pages_cnt = get_pdf_page_count(data)
+    ok_p, msg = send_to_lp(data, printer, bw=bw, media=media, copies=copies)
+    cups_id = extract_cups_job_id(msg)
+    job = save_history_entry(
+        fname,
+        "Paperless",
+        media,
+        data,
+        printer_id=printer.get("id", ""),
+        printer_name=printer.get("name", ""),
+        media=media,
+        cups_job_id=cups_id,
+        status="completed" if ok_p else "failed",
+        error="" if ok_p else msg,
+        bw=bw,
+    )
+    record_print_stats(ok_p, printer.get("name", ""), docs_count=pages_cnt * copies, sheets_used=(pages_cnt * copies if ok_p else 0))
+    return jsonify(ok=ok_p, message=msg, job_id=job["id"]), (200 if ok_p else 500)
+
+
+@bp.route("/api/paperless/documents/<int:doc_id>/import", methods=["POST"])
+def api_paperless_doc_import(doc_id: int):
+    s = load_settings()
+    ok, data, fname = fetch_paperless_document_pdf(s.get("paperless_url", ""), s.get("paperless_token", ""), doc_id)
+    if not ok or not isinstance(data, (bytes, bytearray)):
+        return jsonify(ok=False, error=str(data)), 502
+    rec = save_document(data, fname, title=clean_text(fname.rsplit(".", 1)[0], 80), source="paperless")
+    return jsonify(ok=True, document=rec)
 
 
 @bp.route("/history", methods=["GET"])
