@@ -590,6 +590,22 @@
       URL.revokeObjectURL(u);
       return true;
     }
+    if (action === "archive") {
+      const d = await r.json();
+      window.toast?.(d.ok ? "Im Dokumentenarchiv gespeichert!" : (d.error || "Fehler"), d.ok);
+      if (d.ok && window.loadDocuments) window.loadDocuments();
+      return d.ok;
+    }
+    if (action === "paperless") {
+      if (!r.ok) return false;
+      const b = await r.blob();
+      const pfd = new FormData();
+      pfd.append("file", b, "printhub_scan.pdf");
+      const pr = await fetch("/api/paperless/send", { method: "POST", body: pfd });
+      const pd = await pr.json();
+      window.toast?.(pd.ok ? (pd.message || "An Paperless gesendet!") : (pd.error || pd.message || "Paperless-Fehler"), pd.ok);
+      return pd.ok;
+    }
     const d = await r.json();
     window.toast?.(d.ok ? "Scan gedruckt!" : (d.error || "Fehler"), d.ok);
     if (d.ok && window.loadDashboardAndJobs) window.loadDashboardAndJobs();

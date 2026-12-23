@@ -30,6 +30,13 @@ DEFAULT_SETTINGS = {
     "ha_token": "",
     "ha_auto_sync": False,
     "ha_notify_errors": False,
+    "paperless_url": "",
+    "paperless_token": "",
+    "paperless_enabled": False,
+    "cost_per_page_bw": 0.03,
+    "cost_per_page_color": 0.12,
+    "cost_per_label": 0.02,
+    "currency": "EUR",
 }
 
 
@@ -104,6 +111,13 @@ def public_settings(settings: dict | None = None) -> dict:
         "ha_token_set": bool(s.get("ha_token")),
         "ha_auto_sync": bool(s.get("ha_auto_sync", False)),
         "ha_notify_errors": bool(s.get("ha_notify_errors", False)),
+        "paperless_url": s.get("paperless_url", ""),
+        "paperless_token_set": bool(s.get("paperless_token")),
+        "paperless_enabled": bool(s.get("paperless_enabled", False)),
+        "cost_per_page_bw": float(s.get("cost_per_page_bw", 0.03)),
+        "cost_per_page_color": float(s.get("cost_per_page_color", 0.12)),
+        "cost_per_label": float(s.get("cost_per_label", 0.02)),
+        "currency": s.get("currency", "EUR"),
     }
 
 

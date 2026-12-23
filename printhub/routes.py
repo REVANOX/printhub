@@ -5,9 +5,28 @@ import uuid
 from flask import Blueprint, Response, jsonify, redirect, render_template_string, request, send_file, session, url_for
 
 from printhub.config import JOB_ID_RE, LAYOUTS, PRINTER_ID_RE, PROFILE_ID_RE, resolve_layout
+from printhub.documents import (
+    DOC_ID_RE,
+    delete_document,
+    get_doc_pdf_path,
+    get_doc_thumb_path,
+    get_document,
+    get_pdf_metadata,
+    list_documents,
+    merge_documents,
+    rename_document,
+    reorder_or_delete_pages,
+    rotate_document,
+    run_ocr_on_document,
+    save_document,
+    split_document,
+    tesseract_available,
+    update_ocr_text,
+)
 from printhub.ha_sync import push_ha_states, send_ha_notification, validate_ha_url
 from printhub.jobs import cancel_cups_job, get_cups_active_queue, update_job_status
 from printhub.label_analyzer import analyze_document
+from printhub.paperless import send_to_paperless, test_paperless_connection, validate_paperless_url
 from printhub.pdf_engine import (
     build_doc_pdf,
     compose_batch,
@@ -45,7 +64,7 @@ from printhub.settings_store import (
     save_settings,
     set_ui_password,
 )
-from printhub.stats import load_stats, record_print_stats
+from printhub.stats import estimate_costs, load_stats, record_print_stats
 from printhub.storage import (
     delete_custom_profile,
     get_active_printer,
@@ -144,7 +163,7 @@ def api_info():
     import socket
     return jsonify(
         ok=True,
-        version="v1.1.0",
+        version="v1.2.0",
         hostname=socket.gethostname(),
         auth_enabled=is_auth_enabled(),
     )
@@ -280,6 +299,26 @@ def api_printer_icon(pid):
     target = next((p for p in data.get("printers", []) if p.get("id") == pid), None)
     fallback = resolve_printer_image(target.get("name", "") if target else "", "", target.get("type", "standard") if target else "standard")
     return redirect(fallback)
+
+
+@bp.route("/printers/<pid>/testpage", methods=["POST"])
+def api_printer_testpage(pid):
+    if not PRINTER_ID_RE.fullmatch(pid):
+        return jsonify(ok=False, error="Invalid printer ID"), 400
+    printer = get_printer_by_id(pid)
+    if not printer:
+        return jsonify(ok=False, error="Printer not found"), 404
+    import fitz
+    with fitz.open() as doc:
+        pg = doc.new_page(width=420, height=595)
+        pg.insert_text((36, 60), "PrintHub Testseite", fontsize=22)
+        pg.insert_text((36, 95), f"Drucker: {printer.get('name', pid)}", fontsize=12)
+        pg.insert_text((36, 118), f"URI: {printer.get('uri', '')}", fontsize=10)
+        pg.insert_text((36, 140), f"Typ: {printer.get('type', 'standard')}", fontsize=10)
+        pg.draw_rect(fitz.Rect(30, 30, 390, 200), width=1.5)
+        pdf_bytes = doc.tobytes()
+    ok, msg = send_to_lp(pdf_bytes, printer, bw=True, media="A5" if printer.get("type") == "thermal" else "A4")
+    return jsonify(ok=ok, message=msg), (200 if ok else 500)
 
 
 @bp.route("/printers/discover", methods=["GET"])
@@ -539,6 +578,11 @@ def api_scan_process():
     if action == "download":
         return send_file(io.BytesIO(pdf_bytes), mimetype="application/pdf", as_attachment=True, download_name="printhub_scan.pdf")
 
+    if action == "archive":
+        title = clean_text(request.form.get("title") or "Scan", 80)
+        doc_rec = save_document(pdf_bytes, f"{title}.pdf", title=title, source="scan")
+        return jsonify(ok=True, document=doc_rec, pages=page_count)
+
     if action == "print":
         p = get_active_printer()
         if not p:
@@ -558,7 +602,8 @@ def api_scan_process():
 
 @bp.route("/api/stats", methods=["GET"])
 def api_stats():
-    return jsonify(ok=True, stats=load_stats())
+    st = load_stats()
+    return jsonify(ok=True, stats=st, costs=estimate_costs(st, load_settings()))
 
 
 def _after_print_ha_hook(ok: bool, title: str, err: str = "") -> None:
@@ -620,6 +665,20 @@ def api_ha_connect():
         s["ha_auto_sync"] = bool(body["ha_auto_sync"])
     if "ha_notify_errors" in body:
         s["ha_notify_errors"] = bool(body["ha_notify_errors"])
+    if "paperless_url" in body:
+        s["paperless_url"] = validate_paperless_url(body["paperless_url"])
+    if "paperless_token" in body and str(body["paperless_token"]).strip():
+        s["paperless_token"] = str(body["paperless_token"]).strip()[:200]
+    if "paperless_enabled" in body:
+        s["paperless_enabled"] = bool(body["paperless_enabled"])
+    for ck in ("cost_per_page_bw", "cost_per_page_color", "cost_per_label"):
+        if ck in body:
+            try:
+                s[ck] = max(0.0, min(10.0, round(float(body[ck]), 4)))
+            except (TypeError, ValueError):
+                pass
+    if "currency" in body and clean_text(body["currency"], 6):
+        s["currency"] = clean_text(body["currency"], 6)
     save_settings(s)
 
     ok, pushed, msg = push_ha_states(ha_url, ha_token, _build_ha_status())
@@ -691,6 +750,20 @@ def api_update_settings():
         s["ha_auto_sync"] = bool(body["ha_auto_sync"])
     if "ha_notify_errors" in body:
         s["ha_notify_errors"] = bool(body["ha_notify_errors"])
+    if "paperless_url" in body:
+        s["paperless_url"] = validate_paperless_url(body["paperless_url"])
+    if "paperless_token" in body and str(body["paperless_token"]).strip():
+        s["paperless_token"] = str(body["paperless_token"]).strip()[:200]
+    if "paperless_enabled" in body:
+        s["paperless_enabled"] = bool(body["paperless_enabled"])
+    for ck in ("cost_per_page_bw", "cost_per_page_color", "cost_per_label"):
+        if ck in body:
+            try:
+                s[ck] = max(0.0, min(10.0, round(float(body[ck]), 4)))
+            except (TypeError, ValueError):
+                pass
+    if "currency" in body and clean_text(body["currency"], 6):
+        s["currency"] = clean_text(body["currency"], 6)
 
     saved = save_settings(s)
     return jsonify(ok=True, settings=public_settings(saved))
@@ -711,7 +784,7 @@ def api_revoke_token():
 @bp.route("/api/backup/export", methods=["GET"])
 def api_backup_export():
     backup = {
-        "version": "1.1.0",
+        "version": "1.2.0",
         "printers": load_printers(),
         "profiles": [p for p in load_profiles() if not p.get("builtin")],
         "state": load_state(),
@@ -847,6 +920,195 @@ def api_clear_jobs():
             kept.append(item)
     save_history_list(kept)
     return jsonify(ok=True, removed=removed, remaining=len(kept))
+
+
+# --- Local Document Archive, PDF Tools, OCR & Optional Paperless-ngx ---
+
+@bp.route("/api/documents", methods=["GET"])
+def api_list_documents():
+    q = request.args.get("q", "")
+    sort = request.args.get("sort", "newest")
+    return jsonify(ok=True, documents=list_documents(q, sort), ocr_available=tesseract_available())
+
+
+@bp.route("/api/documents", methods=["POST"])
+def api_upload_document():
+    f = request.files.get("file")
+    if not f:
+        return jsonify(ok=False, error="Keine Datei hochgeladen"), 400
+    title = clean_text(request.form.get("title", ""), 80)
+    try:
+        doc_rec = save_document(f.read(), f.filename or "dokument.pdf", title=title, source="archive")
+        return jsonify(ok=True, document=doc_rec)
+    except ValueError as e:
+        return jsonify(ok=False, error=str(e)), 400
+
+
+@bp.route("/api/documents/<doc_id>", methods=["PATCH"])
+def api_update_document(doc_id):
+    if not DOC_ID_RE.fullmatch(doc_id):
+        return jsonify(ok=False, error="Invalid ID"), 400
+    body = request.get_json(silent=True) or {}
+    updated = None
+    if "title" in body:
+        updated = rename_document(doc_id, body["title"])
+    if "ocr_text" in body:
+        updated = update_ocr_text(doc_id, body["ocr_text"])
+    if not updated:
+        return jsonify(ok=False, error="Dokument nicht gefunden oder ungültige Daten"), 404
+    return jsonify(ok=True, document=updated)
+
+
+@bp.route("/api/documents/<doc_id>", methods=["DELETE"])
+def api_delete_document(doc_id):
+    if not delete_document(doc_id):
+        return jsonify(ok=False, error="Dokument nicht gefunden"), 404
+    return jsonify(ok=True)
+
+
+@bp.route("/api/documents/<doc_id>/download", methods=["GET"])
+def api_download_document(doc_id):
+    doc_rec = get_document(doc_id)
+    if not doc_rec:
+        return "Not found", 404
+    return send_file(get_doc_pdf_path(doc_id), mimetype="application/pdf", as_attachment=True, download_name=doc_rec["filename"])
+
+
+@bp.route("/api/documents/<doc_id>/thumb", methods=["GET"])
+def api_document_thumb(doc_id):
+    if not DOC_ID_RE.fullmatch(doc_id):
+        return "Invalid ID", 400
+    tp = get_doc_thumb_path(doc_id)
+    if not os.path.isfile(tp):
+        return "Not found", 404
+    return send_file(tp, mimetype="image/png", max_age=300)
+
+
+@bp.route("/api/documents/<doc_id>/meta", methods=["GET"])
+def api_document_meta(doc_id):
+    meta = get_pdf_metadata(doc_id)
+    if not meta:
+        return jsonify(ok=False, error="Dokument nicht gefunden"), 404
+    return jsonify(ok=True, meta=meta)
+
+
+@bp.route("/api/documents/<doc_id>/rotate", methods=["POST"])
+def api_document_rotate(doc_id):
+    body = request.get_json(silent=True) or {}
+    angle = int(body.get("angle", 90))
+    page_num = body.get("page")
+    updated = rotate_document(doc_id, angle=angle, page_num=int(page_num) if page_num else None)
+    if not updated:
+        return jsonify(ok=False, error="Dokument nicht gefunden"), 404
+    return jsonify(ok=True, document=updated)
+
+
+@bp.route("/api/documents/<doc_id>/pages", methods=["POST"])
+def api_document_pages(doc_id):
+    body = request.get_json(silent=True) or {}
+    keep = body.get("pages") or []
+    try:
+        updated = reorder_or_delete_pages(doc_id, [int(x) for x in keep])
+        if not updated:
+            return jsonify(ok=False, error="Dokument nicht gefunden"), 404
+        return jsonify(ok=True, document=updated)
+    except ValueError as e:
+        return jsonify(ok=False, error=str(e)), 400
+
+
+@bp.route("/api/documents/<doc_id>/split", methods=["POST"])
+def api_document_split(doc_id):
+    body = request.get_json(silent=True) or {}
+    try:
+        new_doc = split_document(doc_id, str(body.get("pages", "1")))
+        return jsonify(ok=True, document=new_doc)
+    except ValueError as e:
+        return jsonify(ok=False, error=str(e)), 400
+
+
+@bp.route("/api/documents/merge", methods=["POST"])
+def api_documents_merge():
+    body = request.get_json(silent=True) or {}
+    ids = [str(x) for x in (body.get("ids") or [])]
+    title = clean_text(body.get("title") or "Zusammengeführtes PDF", 80)
+    try:
+        merged = merge_documents(ids, title=title)
+        return jsonify(ok=True, document=merged)
+    except ValueError as e:
+        return jsonify(ok=False, error=str(e)), 400
+
+
+@bp.route("/api/documents/<doc_id>/ocr", methods=["POST"])
+def api_document_ocr(doc_id):
+    body = request.get_json(silent=True) or {}
+    lang = str(body.get("lang", "deu+eng"))
+    try:
+        res = run_ocr_on_document(doc_id, lang=lang)
+        return jsonify(ok=True, **res)
+    except (ValueError, RuntimeError) as e:
+        return jsonify(ok=False, error=str(e)), 400
+
+
+@bp.route("/api/documents/<doc_id>/print", methods=["POST"])
+def api_document_print(doc_id):
+    doc_rec = get_document(doc_id)
+    if not doc_rec:
+        return jsonify(ok=False, error="Dokument nicht gefunden"), 404
+    printer = get_active_printer()
+    if not printer:
+        return jsonify(ok=False, error="Kein Drucker konfiguriert"), 400
+    body = request.get_json(silent=True) or {}
+    bw = bool(body.get("bw", False))
+    with open(get_doc_pdf_path(doc_id), "rb") as f:
+        pdf_bytes = f.read()
+    ok, msg = send_to_lp(pdf_bytes, printer, bw=bw, media="A4")
+    job = record_history(
+        title=doc_rec["title"],
+        mode="doc",
+        pdf_bytes=pdf_bytes,
+        printer=printer,
+        status="completed" if ok else "failed",
+        error="" if ok else msg,
+        bw=bw,
+    )
+    record_print_stats(ok, printer.get("name", ""), docs_count=doc_rec.get("pages", 1))
+    return jsonify(ok=ok, message=msg, job_id=job["id"]), (200 if ok else 500)
+
+
+@bp.route("/api/paperless/test", methods=["POST"])
+def api_paperless_test():
+    body = request.get_json(silent=True) or {}
+    s = load_settings()
+    url = validate_paperless_url(body.get("paperless_url") or s.get("paperless_url", ""))
+    token = str(body.get("paperless_token") or s.get("paperless_token", "")).strip()
+    ok, msg = test_paperless_connection(url, token)
+    if ok and body.get("save", True):
+        s["paperless_url"] = url
+        s["paperless_token"] = token
+        s["paperless_enabled"] = True
+        save_settings(s)
+    return jsonify(ok=ok, message=msg, settings=public_settings(s)), (200 if ok else 400)
+
+
+@bp.route("/api/paperless/send", methods=["POST"])
+def api_paperless_send():
+    s = load_settings()
+    url = s.get("paperless_url", "")
+    token = s.get("paperless_token", "")
+    doc_id = request.form.get("doc_id") or (request.get_json(silent=True) or {}).get("doc_id")
+    if doc_id:
+        doc_rec = get_document(doc_id)
+        if not doc_rec:
+            return jsonify(ok=False, error="Dokument nicht gefunden"), 404
+        with open(get_doc_pdf_path(doc_id), "rb") as f:
+            pdf_bytes = f.read()
+        ok, msg = send_to_paperless(url, token, pdf_bytes, filename=doc_rec["filename"], title=doc_rec["title"])
+        return jsonify(ok=ok, message=msg), (200 if ok else 400)
+    f = request.files.get("file")
+    if not f:
+        return jsonify(ok=False, error="Keine Datei angegeben"), 400
+    ok, msg = send_to_paperless(url, token, f.read(), filename=f.filename or "printhub_scan.pdf", title=request.form.get("title", ""))
+    return jsonify(ok=ok, message=msg), (200 if ok else 400)
 
 
 @bp.route("/history", methods=["GET"])

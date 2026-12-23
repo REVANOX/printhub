@@ -26,6 +26,7 @@ HTML = """<!doctype html>
       <button class="nav-item active" data-view="dashboard"><span class="nav-left"><span data-ico="dashboard"></span><span>Dashboard</span></span></button>
       <button class="nav-item" data-view="print"><span class="nav-left"><span data-ico="printer"></span><span>Drucken</span></span></button>
       <button class="nav-item" data-view="scan"><span class="nav-left"><span data-ico="camera"></span><span>Dokument scannen</span></span></button>
+      <button class="nav-item" data-view="docs"><span class="nav-left"><span data-ico="file"></span><span>Dokumente &amp; OCR</span></span></button>
       <button class="nav-item" data-view="queue"><span class="nav-left"><span data-ico="queue"></span><span>Druckwarteschlange</span></span><span class="nav-badge" id="queueBadge">0</span></button>
       <button class="nav-item" data-view="history"><span class="nav-left"><span data-ico="history"></span><span>Druckhistorie</span></span></button>
       <button class="nav-item" data-view="profiles"><span class="nav-left"><span data-ico="profiles"></span><span>Druckprofile</span></span></button>
@@ -39,7 +40,7 @@ HTML = """<!doctype html>
     <div class="sb-foot">
       <div class="sb-pill" id="sbSysPill"><span class="sb-dot"></span><span id="sbSysText">Alle Systeme online</span></div>
       <div class="sb-meta">
-        <div id="sbVersion">v1.1.0</div>
+        <div id="sbVersion">v1.2.0</div>
         <div>© 2026 REVANOX</div>
       </div>
     </div>
@@ -354,7 +355,29 @@ HTML = """<!doctype html>
         <div style="display:flex;gap:10px;flex-wrap:wrap;">
           <button class="btn btn-primary" id="scanPrintBtn" disabled>Scan drucken</button>
           <button class="btn btn-secondary" id="scanDlBtn" disabled>Als PDF speichern</button>
+          <button class="btn btn-secondary" id="scanArchiveBtn" disabled>Im Archiv speichern</button>
+          <button class="btn btn-secondary" id="scanPaperlessBtn" disabled>An Paperless senden</button>
         </div>
+      </section>
+
+      <!-- 3b. LOCAL DOCUMENT ARCHIVE, PDF TOOLS & OCR -->
+      <section class="view" id="view-docs">
+        <div class="card card-gap">
+          <div class="card-head">
+            <div class="card-title"><span data-ico="file" data-sz="18"></span><span>Lokales Dokumentenarchiv, PDF-Werkzeuge &amp; OCR</span></div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <label class="btn btn-primary" for="docArchUpload" style="margin:0;cursor:pointer;">+ Dokument hochladen</label>
+              <input id="docArchUpload" type="file" accept=".pdf,image/*" multiple style="display:none;">
+              <button class="btn btn-secondary" id="docMergeBtn" type="button">Ausgewählte zusammenführen</button>
+            </div>
+          </div>
+          <div class="form-grid" style="margin-top:0;">
+            <div class="field"><label>Suche (Titel, Dateiname, OCR-Text)</label><input type="text" id="docSearchInput" placeholder="z. B. Rechnung, DHL, 2026..."></div>
+            <div class="field"><label>Sortierung</label><select id="docSortSel"><option value="newest">Neueste zuerst</option><option value="oldest">Älteste zuerst</option><option value="name">Name (A–Z)</option></select></div>
+          </div>
+          <div id="docOcrHint" style="font-size:12px;color:var(--muted);margin-top:8px;"></div>
+        </div>
+        <div id="docArchiveList" style="display:grid;gap:12px;"></div>
       </section>
 
       <!-- 4. QUEUE -->
@@ -435,9 +458,13 @@ HTML = """<!doctype html>
             <div id="statsPrinterBox"></div>
           </div>
         </div>
-        <div class="card">
+        <div class="card card-gap">
           <div class="card-head"><div class="card-title">Jahresübersicht</div></div>
           <div id="statsYearBox"></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><div class="card-title">Geschätzte Druckkosten (Schätzung)</div></div>
+          <div id="statsCostBox" style="font-size:13.5px;line-height:1.6;"></div>
         </div>
       </section>
 
@@ -525,6 +552,26 @@ HTML = """<!doctype html>
           </div>
           <div class="opts"><label><input type="checkbox" id="setTrustProxy"> <span>Reverse-Proxy-Header (<code>X-Forwarded-For</code>) vertrauen</span></label></div>
           <div style="margin-top:14px;"><button class="btn btn-primary" id="saveSettingsBtn">Einstellungen speichern</button></div>
+        </div>
+        <div class="card card-gap">
+          <div class="card-head"><div class="card-title">Druckkosten-Schätzung (konfigurierbar)</div></div>
+          <div class="form-grid" style="margin-top:0;">
+            <div class="field"><label>S/W-Seite (geschätzt)</label><input type="number" step="0.01" min="0" id="setCostBw" value="0.03"></div>
+            <div class="field"><label>Farb-Seite (geschätzt)</label><input type="number" step="0.01" min="0" id="setCostColor" value="0.12"></div>
+            <div class="field"><label>Etikett (geschätzt)</label><input type="number" step="0.01" min="0" id="setCostLabel" value="0.02"></div>
+            <div class="field"><label>Währung</label><input type="text" maxlength="6" id="setCurrency" value="EUR"></div>
+          </div>
+        </div>
+        <div class="card card-gap">
+          <div class="card-head"><div class="card-title">Optionale Paperless-ngx-Integration</div></div>
+          <div class="form-grid" style="margin-top:0;">
+            <div class="field"><label>Paperless-ngx URL</label><input type="text" id="plUrlInput" placeholder="http://192.168.0.131:8000"></div>
+            <div class="field"><label>API-Token</label><input type="password" id="plTokenInput" placeholder="Token einfügen (leer = gespeicherten behalten)"></div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;align-items:center;">
+            <button class="btn btn-secondary" type="button" id="plTestBtn">Paperless verbinden &amp; testen</button>
+            <span id="plStatusTxt" style="font-size:12.5px;color:var(--muted);"></span>
+          </div>
         </div>
         <div class="card">
           <div class="card-head"><div class="card-title">Backup &amp; Wartung</div></div>
@@ -633,7 +680,8 @@ sbBackdrop.onclick = closeMenu;
 const VIEW_TITLES = {
   dashboard: ["Willkommen bei PrintHub!", "Deine zentrale Drucklösung – lokal, sicher und flexibel."],
   print: ["Drucken", "Versandetiketten, Thermodruck und A4-Dokumente."],
-  scan: ["Dokument scannen", "Live-Kantenerkennung, Perspektivkorrektur & Multi-Seiten-PDF."],
+  scan: ["Dokument scannen", "HD-Fotoscanner, OpenCV-Kantenerkennung, Perspektivkorrektur & Multi-Seiten-PDF."],
+  docs: ["Dokumente & OCR", "Lokales Archiv, PDF-Werkzeuge (Merge/Split/Rotate) & Tesseract OCR (DE/EN)."],
   queue: ["Druckwarteschlange", "Aktive CUPS-Aufträge und laufende Jobs."],
   history: ["Druckhistorie", "Vergangene Druckaufträge, Downloads & Wiederholen."],
   profiles: ["Druckprofile", "Gespeicherte Vorlagen für Etiketten und Dokumente."],
@@ -657,6 +705,7 @@ function showView(v, sub) {
   if (v === "queue" || v === "history" || v === "dashboard") loadDashboardAndJobs();
   if (v === "profiles") loadProfiles();
   if (v === "printers") loadPrinters();
+  if (v === "docs") loadDocuments();
   if (v === "stats") loadStatsView();
   if (v === "ha") loadHaStatus();
 }
@@ -1061,6 +1110,8 @@ document.getElementById("scanInput").onchange = async (e) => {
   const hasAny = (imgs.length > 0) || scanFiles.length > 0 || (window.PrintHubEditor && window.PrintHubEditor.hasActive());
   document.getElementById("scanPrintBtn").disabled = !hasAny;
   document.getElementById("scanDlBtn").disabled = !hasAny;
+  document.getElementById("scanArchiveBtn").disabled = !hasAny;
+  document.getElementById("scanPaperlessBtn").disabled = !hasAny;
   if (scanFiles.length) {
     document.getElementById("scanFname").textContent = scanFiles.length + " PDF(s) gewählt";
     updateScanPreview();
@@ -1084,6 +1135,23 @@ document.getElementById("scanPrintBtn").onclick = async () => {
   }
   const d = await (await fetch("/scan/process", { method: "POST", body: buildScanForm("print") })).json();
   toast(d.ok ? "Scan gedruckt" : (d.error || "Fehler"), d.ok); loadDashboardAndJobs();
+};
+document.getElementById("scanArchiveBtn").onclick = async () => {
+  if (!scanFiles.length && window.PrintHubEditor && window.PrintHubEditor.hasActive()) {
+    return window.PrintHubEditor.submitEdited("archive");
+  }
+  const d = await (await fetch("/scan/process", { method: "POST", body: buildScanForm("archive") })).json();
+  toast(d.ok ? "Im Archiv gespeichert" : (d.error || "Fehler"), d.ok);
+};
+document.getElementById("scanPaperlessBtn").onclick = async () => {
+  if (!scanFiles.length && window.PrintHubEditor && window.PrintHubEditor.hasActive()) {
+    return window.PrintHubEditor.submitEdited("paperless");
+  }
+  const r = await fetch("/scan/process", { method: "POST", body: buildScanForm("download") });
+  if (!r.ok) return toast("PDF-Export fehlgeschlagen", false);
+  const fd = new FormData(); fd.append("file", await r.blob(), "printhub_scan.pdf");
+  const pd = await (await fetch("/api/paperless/send", { method: "POST", body: fd })).json();
+  toast(pd.ok ? (pd.message || "An Paperless gesendet!") : (pd.error || pd.message || "Fehler"), pd.ok);
 };
 
 async function loadProfiles() {
@@ -1149,6 +1217,13 @@ async function loadPrinters() {
       badge.textContent = "Standard ✓";
       btns.appendChild(badge);
     }
+    const tb = document.createElement("button"); tb.className = "mini-btn"; tb.textContent = "Testseite";
+    tb.onclick = async () => {
+      const r = await fetch("/printers/" + encodeURIComponent(p.id) + "/testpage", { method: "POST" });
+      const rd = await r.json();
+      toast(rd.ok ? "Testseite gesendet" : (rd.error || "Fehler"), rd.ok);
+    };
+    btns.appendChild(tb);
     const db = document.createElement("button"); db.className = "mini-btn"; db.textContent = "Löschen";
     db.onclick = async () => { await fetch("/printers/" + encodeURIComponent(p.id), { method: "DELETE" }); loadPrinters(); loadDashboardAndJobs(); };
     btns.appendChild(db); row.appendChild(btns); box.appendChild(row);
@@ -1186,7 +1261,9 @@ document.getElementById("discoverBtn").onclick = async () => {
 };
 
 async function loadStatsView() {
-  const s = (await (await fetch("/api/stats")).json()).stats || {};
+  const res = await (await fetch("/api/stats")).json();
+  const s = res.stats || {};
+  const c = res.costs || {};
   const comp = s.jobs_completed || 0, fail = s.jobs_failed || 0, tot = comp + fail;
   document.getElementById("stLabels").textContent = String(s.labels_printed || 0);
   document.getElementById("stSheets").textContent = String(s.a4_sheets_used || 0);
@@ -1216,6 +1293,11 @@ async function loadStatsView() {
     row.querySelector(".list-sub").textContent = `${y.jobs || 0} Aufträge · ${y.labels || 0} Etiketten · ${y.sheets || 0} A4-Bögen · ${y.saved || 0} gespart`;
     yb.appendChild(row);
   });
+  const cb = document.getElementById("statsCostBox");
+  if (cb) {
+    const cur = c.currency || "EUR";
+    cb.innerHTML = `<div><b>Geschätzte Gesamtkosten:</b> ${(c.estimated_total ?? 0).toFixed(2)} ${cur} <span style="color:var(--muted);font-size:12px;">(Schätzung – Dokumente: ${(c.estimated_docs ?? 0).toFixed(2)} ${cur}, A4-Bögen: ${(c.estimated_sheets ?? 0).toFixed(2)} ${cur}, Etiketten: ${(c.estimated_labels ?? 0).toFixed(2)} ${cur})</span></div><div style="color:#16a34a;margin-top:4px;"><b>Geschätzte Ersparnis durch Mehrfach-Etiketten:</b> ${(c.estimated_saved ?? 0).toFixed(2)} ${cur}</div>`;
+  }
 }
 
 async function loadHaStatus() { document.getElementById("haJsonBox").textContent = JSON.stringify(await (await fetch("/api/ha/status")).json(), null, 2); }
@@ -1235,6 +1317,12 @@ async function loadSettingsUI() {
     document.getElementById("tokenStatusText").textContent = s.api_token_set ? ("Aktiver API-Token vorhanden (" + (s.api_token_prefix || "ph_...") + ")") : "Kein UI-API-Token aktiv.";
     document.getElementById("haUrlInput").value = s.ha_url || ""; document.getElementById("haAutoSync").checked = !!s.ha_auto_sync; document.getElementById("haNotifyErr").checked = !!s.ha_notify_errors;
     if (s.ha_token_set) document.getElementById("haConnectResult").textContent = "Home-Assistant-Token ist gespeichert.";
+    document.getElementById("setCostBw").value = s.cost_per_page_bw ?? 0.03;
+    document.getElementById("setCostColor").value = s.cost_per_page_color ?? 0.12;
+    document.getElementById("setCostLabel").value = s.cost_per_label ?? 0.02;
+    document.getElementById("setCurrency").value = s.currency || "EUR";
+    document.getElementById("plUrlInput").value = s.paperless_url || "";
+    if (s.paperless_token_set) document.getElementById("plStatusTxt").textContent = "Paperless-Token gespeichert.";
   } catch {}
 }
 document.getElementById("lanPresetBtn").onclick = () => { document.getElementById("setSubnets").value = "192.168.0.0/16,10.0.0.0/8,172.16.0.0/12,127.0.0.0/8"; };
@@ -1246,6 +1334,10 @@ document.getElementById("saveSettingsBtn").onclick = async () => {
     login_max_attempts: parseInt(document.getElementById("setLoginMax").value || "10", 10), max_pdf_pages: parseInt(document.getElementById("setMaxPages").value || "100", 10),
     max_copies: parseInt(document.getElementById("setMaxCopies").value || "20", 10), allowed_subnets: document.getElementById("setSubnets").value.trim(),
     trust_proxy: document.getElementById("setTrustProxy").checked,
+    cost_per_page_bw: parseFloat(document.getElementById("setCostBw").value || "0.03"),
+    cost_per_page_color: parseFloat(document.getElementById("setCostColor").value || "0.12"),
+    cost_per_label: parseFloat(document.getElementById("setCostLabel").value || "0.02"),
+    currency: document.getElementById("setCurrency").value.trim() || "EUR",
   };
   const d = await (await fetch("/api/settings", { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify(payload) })).json();
   if (d.ok) { document.getElementById("setCurPw").value = ""; document.getElementById("setNewPw").value = ""; toast("Einstellungen gespeichert"); loadSettingsUI(); loadInfo(); }
@@ -1276,11 +1368,71 @@ document.getElementById("cleanupHistBtn").onclick = async () => {
   toast(d.ok ? ("Bereinigt (" + d.removed_files + " PDFs entfernt)") : "Fehler", d.ok); loadDashboardAndJobs();
 };
 
+document.getElementById("plTestBtn").onclick = async () => {
+  const d = await (await fetch("/api/paperless/test", {
+    method: "POST", headers: {"Content-Type":"application/json"},
+    body: JSON.stringify({ paperless_url: document.getElementById("plUrlInput").value.trim(), paperless_token: document.getElementById("plTokenInput").value.trim(), save: true }),
+  })).json();
+  document.getElementById("plStatusTxt").textContent = d.message || (d.ok ? "Verbunden" : "Fehler");
+  if (d.ok) document.getElementById("plTokenInput").value = "";
+  toast(d.message || (d.ok ? "Verbunden" : "Fehler"), d.ok);
+};
+
+window.loadDocuments = async function() {
+  const q = document.getElementById("docSearchInput")?.value.trim() || "";
+  const sort = document.getElementById("docSortSel")?.value || "newest";
+  const d = await (await fetch(`/api/documents?q=${encodeURIComponent(q)}&sort=${encodeURIComponent(sort)}`)).json();
+  if (!d.ok) return;
+  const hint = document.getElementById("docOcrHint");
+  if (hint) hint.textContent = d.ocr_available ? "Lokales Tesseract OCR (DE + EN) ist aktiv." : "Hinweis: Tesseract ist auf diesem Host nicht installiert (im Docker-Image automatisch enthalten).";
+  const box = document.getElementById("docArchiveList");
+  box.innerHTML = "";
+  if (!d.documents.length) { box.innerHTML = '<div class="card" style="color:var(--muted);">Noch keine archivierten Dokumente vorhanden.</div>'; return; }
+  d.documents.forEach(doc => {
+    const card = document.createElement("div"); card.className = "card";
+    const thumb = doc.has_thumb ? `<img src="/api/documents/${encodeURIComponent(doc.id)}/thumb" style="width:56px;height:76px;object-fit:cover;border-radius:8px;border:1px solid var(--border);flex-shrink:0;">` : "";
+    card.innerHTML = `<div style="display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap;"><input type="checkbox" class="doc-merge-chk" value="${doc.id}" style="margin-top:6px;">${thumb}<div style="flex:1;min-width:200px;"><div style="font-weight:700;font-size:15px;" class="dt"></div><div style="font-size:12px;color:var(--muted);margin-top:2px;">${doc.pages} Seite(n) · ${Math.round((doc.size_bytes||0)/1024)} KB · ${doc.created_at} ${doc.ocr_chars ? "· OCR: " + doc.ocr_chars + " Zeichen" : ""}</div><div class="doc-ocr-prev" style="font-size:12px;color:var(--muted);margin-top:6px;max-height:42px;overflow:hidden;"></div><div class="doc-btns" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px;"></div></div></div>`;
+    card.querySelector(".dt").textContent = doc.title;
+    if (doc.ocr_text) card.querySelector(".doc-ocr-prev").textContent = doc.ocr_text.slice(0, 180);
+    const btns = card.querySelector(".doc-btns");
+    const addB = (txt, fn) => { const b = document.createElement("button"); b.type="button"; b.className="mini-btn"; b.textContent=txt; b.onclick=fn; btns.appendChild(b); };
+    addB("Drucken", async () => { const r = await (await fetch(`/api/documents/${encodeURIComponent(doc.id)}/print`, {method:"POST",headers:{"Content-Type":"application/json"},body:"{}"})).json(); toast(r.ok?"Gedruckt":(r.error||"Fehler"), r.ok); loadDashboardAndJobs(); });
+    const dl = document.createElement("a"); dl.className="mini-btn"; dl.style.textDecoration="none"; dl.href=`/api/documents/${encodeURIComponent(doc.id)}/download`; dl.textContent="PDF"; btns.appendChild(dl);
+    addB("OCR (DE+EN)", async () => { toast("Starte lokales OCR..."); const r = await (await fetch(`/api/documents/${encodeURIComponent(doc.id)}/ocr`, {method:"POST",headers:{"Content-Type":"application/json"},body:'{"lang":"deu+eng"}'})).json(); toast(r.ok?"OCR abgeschlossen":(r.error||"Fehler"), r.ok); loadDocuments(); });
+    addB("OCR-Text", async () => { const val = prompt("OCR-Text bearbeiten:", doc.ocr_text || ""); if (val === null) return; await fetch(`/api/documents/${encodeURIComponent(doc.id)}`, {method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({ocr_text:val})}); loadDocuments(); });
+    addB("Drehen 90°", async () => { await fetch(`/api/documents/${encodeURIComponent(doc.id)}/rotate`, {method:"POST",headers:{"Content-Type":"application/json"},body:'{"angle":90}'}); loadDocuments(); });
+    addB("Aufteilen", async () => { const spec = prompt(`Welche Seiten extrahieren? (1–${doc.pages}, z. B. 1-2):`, "1"); if (!spec) return; const r = await (await fetch(`/api/documents/${encodeURIComponent(doc.id)}/split`, {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({pages:spec})})).json(); toast(r.ok?"Auszug erstellt":(r.error||"Fehler"), r.ok); loadDocuments(); });
+    addB("An Paperless", async () => { const r = await (await fetch("/api/paperless/send", {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({doc_id:doc.id})})).json(); toast(r.ok?(r.message||"Gesendet"):(r.error||r.message||"Fehler"), r.ok); });
+    addB("Umbenennen", async () => { const nt = prompt("Neuer Dokumentname:", doc.title); if (!nt) return; await fetch(`/api/documents/${encodeURIComponent(doc.id)}`, {method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({title:nt})}); loadDocuments(); });
+    addB("Löschen", async () => { if (!confirm("Dokument endgültig löschen?")) return; await fetch(`/api/documents/${encodeURIComponent(doc.id)}`, {method:"DELETE"}); loadDocuments(); });
+    box.appendChild(card);
+  });
+};
+document.getElementById("docArchUpload").onchange = async (e) => {
+  for (const f of Array.from(e.target.files || [])) {
+    const fd = new FormData(); fd.append("file", f);
+    await fetch("/api/documents", { method: "POST", body: fd });
+  }
+  e.target.value = "";
+  loadDocuments();
+  toast("In Dokumentenarchiv gespeichert");
+};
+document.getElementById("docMergeBtn").onclick = async () => {
+  const ids = Array.from(document.querySelectorAll(".doc-merge-chk:checked")).map(x => x.value);
+  if (ids.length < 2) return toast("Mindestens 2 Dokumente ankreuzen", false);
+  const title = prompt("Name des zusammengeführten PDFs:", "Kombiniert") || "Kombiniert";
+  const r = await (await fetch("/api/documents/merge", { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({ids, title}) })).json();
+  toast(r.ok ? "PDFs zusammengeführt!" : (r.error || "Fehler"), r.ok);
+  loadDocuments();
+};
+document.getElementById("docSearchInput").oninput = () => { clearTimeout(window._docST); window._docST = setTimeout(loadDocuments, 220); };
+document.getElementById("docSortSel").onchange = loadDocuments;
+
 async function loadInfo() {
   try {
     const d = await (await fetch("/api/info")).json();
     document.getElementById("hostIpText").textContent = window.location.hostname || d.hostname || "localhost";
-    document.getElementById("sbVersion").textContent = d.version || "v1.1.0";
+    document.getElementById("sbVersion").textContent = d.version || "v1.2.0";
     document.getElementById("aboutInfo").textContent = `Version: ${d.version} · Host: ${d.hostname} · Login-Schutz: ${d.auth_enabled ? "Aktiv" : "Deaktiviert"}`;
     document.getElementById("authBox").innerHTML = d.auth_enabled
       ? 'Login-Schutz ist <b>aktiv</b>. <form method="post" action="/auth/logout" style="display:inline;"><input type="hidden" name="_csrf" value="' + (document.querySelector('meta[name="csrf-token"]')?.content || '') + '"><button class="mini-btn" type="submit">Abmelden</button></form>'

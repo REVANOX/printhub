@@ -369,7 +369,7 @@ def test_scanner_stats_and_ha_status(client):
 def test_api_info_and_paperless_scan_crop(client):
     info = client.get("/api/info").get_json()
     assert info["ok"] is True
-    assert info["version"] == "v1.1.0"
+    assert info["version"] == "v1.2.0"
 
     # Simulate a dark wooden desk with a bright white paper sheet in the middle
     img = Image.new("RGB", (300, 300), (80, 50, 30))
@@ -467,3 +467,114 @@ def test_static_assets_and_printer_model_image_resolution(client):
     assert resolve_printer_image("Label", "Brother QL-820NWB", "thermal") == "/static/img/brother-ql820nwb.png"
     assert resolve_printer_image("Zebra", "Zebra ZD220", "thermal") == "/static/img/zebra-zd220.png"
     assert resolve_printer_image("HP OfficeJet", "HP", "standard") == "/static/img/printer-ready.png"
+
+
+def test_document_archive_pdf_tools_and_ocr_metadata(client):
+    # Create 2-page PDF
+    doc = fitz.open()
+    p1 = doc.new_page(width=400, height=600)
+    p1.insert_text((40, 80), "Rechnung 2026-001 PrintHub Test", fontsize=14)
+    p2 = doc.new_page(width=400, height=600)
+    p2.insert_text((40, 80), "Seite Zwei Versandbeleg", fontsize=14)
+    pdf_bytes = doc.tobytes()
+    doc.close()
+
+    up1 = client.post(
+        "/api/documents",
+        data={"file": (io.BytesIO(pdf_bytes), "rechnung.pdf"), "title": "Rechnung 2026"},
+        content_type="multipart/form-data",
+    )
+    assert up1.status_code == 200
+    d1 = up1.get_json()["document"]
+    assert d1["pages"] == 2
+    assert "Rechnung 2026-001" in d1["ocr_text"]
+
+    # Search by OCR text
+    srch = client.get("/api/documents?q=Versandbeleg").get_json()
+    assert len(srch["documents"]) == 1
+
+    # Rotate & Metadata
+    assert client.post(f"/api/documents/{d1['id']}/rotate", json={"angle": 90}).status_code == 200
+    meta = client.get(f"/api/documents/{d1['id']}/meta").get_json()["meta"]
+    assert meta["page_sizes"][0]["rotation"] == 90
+
+    # Split page 1 & Merge
+    sp = client.post(f"/api/documents/{d1['id']}/split", json={"pages": "1"}).get_json()["document"]
+    assert sp["pages"] == 1
+    mg = client.post("/api/documents/merge", json={"ids": [d1["id"], sp["id"]], "title": "Merged Doc"}).get_json()["document"]
+    assert mg["pages"] == 3
+
+    # Rename & Update OCR text & Thumbnail & Download & Delete
+    assert client.patch(f"/api/documents/{mg['id']}", json={"title": "Final Doc", "ocr_text": "Custom OCR Text"}).status_code == 200
+    assert client.get(f"/api/documents/{mg['id']}/thumb").status_code == 200
+    assert client.get(f"/api/documents/{mg['id']}/download").status_code == 200
+    assert client.delete(f"/api/documents/{mg['id']}").status_code == 200
+
+
+def test_jobs_delete_clear_testpage_costs_and_paperless(client):
+    p_res = client.post("/printers", json={"name": "Test Printer", "uri": "192.168.1.99", "type": "standard"}).get_json()
+    pid = p_res["printer"]["id"]
+    with patch("printhub.routes.send_to_lp", return_value=(True, "ok")):
+        res = client.post(f"/printers/{pid}/testpage")
+        assert res.status_code == 200
+
+    # Costs in /api/stats
+    st = client.get("/api/stats").get_json()
+    assert st["ok"] is True
+    assert st["costs"]["is_estimate"] is True
+    assert "currency" in st["costs"]
+
+    # Paperless settings: token is never returned in plaintext
+    with patch("printhub.routes.test_paperless_connection", return_value=(True, "Verbunden (42 Dokumente)")):
+        pl = client.post("/api/paperless/test", json={"paperless_url": "http://192.168.0.131:8000", "paperless_token": "secret-pl-tok"})
+        assert pl.status_code == 200
+        assert pl.get_json()["settings"]["paperless_token_set"] is True
+        assert "paperless_token" not in pl.get_json()["settings"]
+
+    # Delete / Clear jobs
+    doc = fitz.open()
+    doc.new_page().insert_text((30, 50), "Job Test")
+    with patch("printhub.routes.send_to_lp", return_value=(True, "queued")):
+        client.post("/doc_print", data={"file": (io.BytesIO(doc.tobytes()), "j.pdf")}, content_type="multipart/form-data")
+    doc.close()
+    jobs = client.get("/jobs").get_json()["jobs"]
+    assert len(jobs) >= 1
+    assert client.delete(f"/jobs/{jobs[0]['id']}").status_code == 200
+    clr = client.post("/jobs/clear", json={"mode": "all"}).get_json()
+    assert clr["ok"] is True
+    assert client.get("/jobs").get_json()["jobs"] == []
+
+
+def test_synthetic_scanner_benchmark_scenarios():
+    from PIL import Image, ImageDraw
+    from printhub.scanner import process_scan_pages
+
+    scenarios = []
+    # 1. Dark desk with bright paper + shadow gradient
+    im1 = Image.new("RGB", (800, 1000), (25, 25, 30))
+    d1 = ImageDraw.Draw(im1)
+    d1.rectangle([120, 120, 680, 880], fill=(242, 242, 240))
+    d1.text((160, 200), "DARK DESK SCAN", fill=(10, 10, 10))
+    scenarios.append(("dark_desk", im1))
+
+    # 2. Tilted / uneven brightness document
+    im2 = Image.new("RGB", (800, 1000), (45, 40, 35))
+    d2 = ImageDraw.Draw(im2)
+    d2.polygon([(140, 130), (660, 160), (690, 860), (110, 840)], fill=(230, 228, 220))
+    d2.rectangle([200, 300, 600, 340], fill=(15, 15, 15))
+    scenarios.append(("tilted_sheet", im2))
+
+    # 3. Small receipt on patterned/medium background
+    im3 = Image.new("RGB", (800, 1000), (70, 65, 60))
+    d3 = ImageDraw.Draw(im3)
+    d3.rectangle([220, 180, 580, 820], fill=(248, 248, 248))
+    d3.text((260, 260), "RECEIPT 12.99", fill=(0, 0, 0))
+    scenarios.append(("small_receipt", im3))
+
+    for name, img in scenarios:
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=90)
+        pdf_bytes, prev_b64, pages = process_scan_pages([{"bytes": buf.getvalue(), "filename": f"{name}.jpg"}], bw=True, enhance=True, autocrop=True)
+        assert pages == 1
+        assert pdf_bytes.startswith(b"%PDF")
+        assert len(prev_b64) > 100

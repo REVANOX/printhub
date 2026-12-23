@@ -1,5 +1,20 @@
 # Changelog
 
+## v1.2.0 (2026-12-23)
+
+### Added
+- **HD Photo Scanner & OpenCV.js Pipeline (`printhub/static/doc-editor.js`):** Primary high-resolution photo capture (`capture="environment"`), OpenCV 800px edge detection (`GaussianBlur 5×5` → `Canny 50/150` → `Dilate 3×3` → `findContours` → `approxPolyDP 2%` → convex quad ≥ 20%), `jscanify` comparison toggle, `cv.warpPerspective` at full original resolution, `GaussianBlur(sigma=25)` + `cv.divide(..., 255)` shadow removal, zoom loupe, and multi-page tray.
+- **Local Document Archive, PDF Tools & Tesseract OCR (`printhub/documents.py`):** SQLite-backed document archive (`printhub_docs.db`), thumbnails, full-text search & sorting, PDF merge/split/rotate/reorder/metadata via PyMuPDF, and local `tesseract-ocr` (`deu` + `eng`) with searchable PDF text-layer generation.
+- **Printable Test Page (`POST /printers/<id>/testpage`):** One-click test page per printer in Printer Management.
+- **Configurable Cost Estimation (`printhub/stats.py`):** Estimated B&W/color/label costs and savings clearly labeled as estimates.
+- **Optional Paperless-ngx Integration (`printhub/paperless.py`):** Configure URL + token in Settings, test connection, and send scanned or archived PDFs via `POST /api/documents/post_document/`.
+- **HTTPS Reverse Proxy Example:** Added `compose.caddy.yml` and `Caddyfile.example` for automatic HTTPS on smartphone cameras.
+- **Queue & History Cleanup (`DELETE /jobs/<id>`, `POST /jobs/clear`):** Delete individual jobs or clear completed/all history from UI and API.
+
+### Fixed
+- **Full-Width Desktop Dashboard (`printhub/static/dashboard.css`):** Removed `1320px` max-width cap so the dashboard fills widescreen desktop monitors cleanly.
+- **Printer Management UX:** Renamed inactive printer button from `"Aktiv"` to `"Als Standard"` and added a green `"Standard ✓"` badge to the active printer.
+
 ## v1.1.0 (2026-12-21)
 
 ### Added

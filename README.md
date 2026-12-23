@@ -18,10 +18,16 @@ PrintHub lets you print shipping labels, A4 documents, images, and smartphone ca
 - **Print Profiles (`/profiles`):**
   - Built-in & custom presets for standard (inkjet/laser) and thermal printers
 - **Universal Document & Smartphone Scanner (`/scan/process`):**
-  - Print multi-page PDFs or images with duplex, copies, page ranges, and B&W/Color selection
-  - Capture documents directly from your smartphone camera with auto-crop, contrast/sharpness optimization, multi-page PDF export, and 1-tap printing
+  - High-resolution photo capture (`capture="environment"`) + local **OpenCV.js** edge detection, perspective transform, sigma-25 shadow removal, zoom loupe, multi-page editor, and optional live preview (BETA)
+  - Requires HTTPS (or `localhost`) for smartphone camera access — see [compose.caddy.yml](compose.caddy.yml) & [Caddyfile.example](Caddyfile.example) for an optional Caddy HTTPS reverse proxy setup
+- **Local Document Archive, PDF Tools & Tesseract OCR (`/api/documents`):**
+  - SQLite document archive with thumbnails, full-text search, rename, merge, split, rotate, page reorder, and local **Tesseract OCR** (`deu` + `eng`) producing searchable PDFs
+- **Printer Test Page & Cost Estimation (`/printers/<id>/testpage`, `/api/stats`):**
+  - One-click test page per printer and configurable estimated print costs (clearly labeled as estimates)
+- **Optional Paperless-ngx Integration (`/api/paperless/send`):**
+  - Send scanned or archived PDFs directly to your local Paperless-ngx instance (`POST /api/documents/post_document/`)
 - **CUPS Queue & Job History (`/jobs`):**
-  - Live CUPS queue status, cancel active jobs, retry failed jobs, reprint or download past jobs
+  - Live CUPS queue status, cancel active jobs, retry failed jobs, delete individual jobs, clear history, reprint or download past jobs
 - **Home Assistant & Savings Statistics (`/api/ha/status`, `/api/stats`):**
   - Track labels printed, A4 sheets used, and labels saved
   - Ready-to-use REST status endpoint for Home Assistant sensors & notifications

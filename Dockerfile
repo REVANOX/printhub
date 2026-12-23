@@ -1,7 +1,7 @@
 FROM python:3.12-slim
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends cups cups-client curl \
+    && apt-get install -y --no-install-recommends cups cups-client curl tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng \
     && rm -rf /var/lib/apt/lists/*
 
 RUN pip install --no-cache-dir flask gunicorn pymupdf pillow
