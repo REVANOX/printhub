@@ -271,15 +271,22 @@ HTML = """<!doctype html>
         </div>
       </section>
 
-      <!-- 3. DOCUMENT SCAN UPLOAD -->
+      <!-- 3. SMART DOCUMENT SCANNER (PHASE 1) -->
       <section class="view" id="view-scan">
         <div class="card card-gap">
-          <div class="card-head"><div class="card-title"><span data-ico="camera" data-sz="18"></span><span>Scan / Foto hochladen</span></div></div>
-          <div style="font-size:13px;color:var(--muted);margin-bottom:12px;line-height:1.5;">
-            Tipp für beste Qualität: Scanne direkt mit der <b>iPhone-Dateien-/Notizen-App</b> (<i>⋯ → Dokumente scannen</i>) oder auf Android mit <b>Google Drive / OSS Document Scanner</b> und lade das PDF oder Foto hier hoch.
+          <div class="card-head">
+            <div class="card-title"><span data-ico="camera" data-sz="18"></span><span>Smart Document Scanner</span></div>
+            <span style="font-size:11.5px;color:var(--muted);">100 % lokal · OpenCV.js</span>
           </div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
-            <button type="button" class="btn btn-primary" id="jscStartCamBtn">Kamera starten (jscanify / OpenCV)</button>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
+            <label for="scanCamInput" class="btn btn-primary" style="cursor:pointer;display:inline-flex;align-items:center;gap:8px;margin:0;">
+              Foto aufnehmen (HD-Kamera)
+            </label>
+            <input id="scanCamInput" type="file" accept="image/*" capture="environment" style="display:none;">
+            <label for="scanInput" class="btn btn-secondary" style="cursor:pointer;display:inline-flex;align-items:center;gap:8px;margin:0;">
+              Aus Galerie / PDF wählen
+            </label>
+            <button type="button" class="btn btn-secondary" id="jscStartCamBtn">Live-Vorschau (BETA)</button>
           </div>
           <div id="jscCamWrap" style="display:none;margin-bottom:14px;">
             <div style="position:relative;border-radius:14px;overflow:hidden;background:#000;width:100%;aspect-ratio:3/4;max-height:68vh;margin:0 auto;">
@@ -287,44 +294,47 @@ HTML = """<!doctype html>
               <canvas id="jscCamOverlay" style="position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;"></canvas>
               <div id="jscCamStatus" style="position:absolute;left:10px;right:10px;top:10px;padding:8px 12px;border-radius:10px;background:rgba(15,23,42,0.82);color:#fff;font-size:12.5px;font-weight:600;text-align:center;">Initialisiere...</div>
             </div>
-            <div style="display:flex;justify-content:center;gap:10px;margin-top:10px;">
-              <button type="button" class="btn btn-primary" id="jscShutterBtn" style="border-radius:999px;padding:12px 26px;">Aufnehmen</button>
+            <div style="display:flex;justify-content:center;gap:10px;margin-top:10px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-primary" id="jscHdPhotoBtn" style="border-radius:999px;padding:12px 24px;">HD-Foto aufnehmen</button>
               <button type="button" class="btn btn-secondary" id="jscStopCamBtn">Schließen</button>
             </div>
           </div>
-          <label class="file-btn" for="scanInput">
-            <span>Scan, PDF oder Foto auswählen</span>
-            <small id="scanFname">Optional mit automatischem Zuschnitt, Schatten-Entfernung &amp; S/W-Dokumentmodus</small>
-          </label>
-          <input id="scanInput" type="file" accept="image/*,.pdf" multiple>
-          <div class="opts">
-            <label><input type="checkbox" id="scanCrop" checked> <span>Dokument automatisch erkennen &amp; zuschneiden</span></label>
-            <label><input type="checkbox" id="scanEnhance" checked> <span>Schatten entfernen &amp; Kontrast schärfen</span></label>
-            <label><input type="checkbox" id="scanBw" checked> <span>Sauberer S/W-Dokumentmodus</span></label>
+          <input id="scanInput" type="file" accept="image/*,.pdf" multiple style="display:none;">
+          <small id="scanFname" style="color:var(--muted);display:block;">Primäre Aufnahme nutzt die volle Kamera-Auflösung (EXIF-korrigiert, kein Video-Frame).</small>
+          <div class="opts" style="display:none;">
+            <label><input type="checkbox" id="scanCrop" checked> <span>Zuschnitt</span></label>
+            <label><input type="checkbox" id="scanEnhance" checked> <span>Verbessern</span></label>
+            <label><input type="checkbox" id="scanBw" checked> <span>S/W</span></label>
           </div>
         </div>
         <div class="card card-gap" id="docEditorCard" style="display:none;">
           <div class="card-head">
-            <div class="card-title">Dokument bearbeiten (vor dem Drucken)</div>
-            <button type="button" class="mini-btn" id="edResetBtn">Zurücksetzen</button>
+            <div class="card-title">Dokument-Editor (Original getrennt erhalten)</div>
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+              <select id="edDetectEngine" style="width:auto;padding:4px 8px;font-size:12px;">
+                <option value="opencv">OpenCV (800px)</option>
+                <option value="jscanify">jscanify</option>
+              </select>
+              <button type="button" class="mini-btn" id="edResetBtn">Zurücksetzen</button>
+            </div>
           </div>
+          <div id="edPagesStrip" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;"></div>
           <div style="border-radius:12px;overflow:hidden;border:1px solid var(--border);background:#0f172a;text-align:center;">
             <canvas id="docEditCanvas" style="max-width:100%;max-height:62vh;display:block;margin:0 auto;touch-action:none;"></canvas>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
-            <button type="button" class="btn btn-secondary" id="edAutoCropBtn">Auto-Kanten (OpenCV)</button>
-            <button type="button" class="btn btn-secondary" id="edCropBtn" style="flex:1;min-width:120px;">Zuschneiden</button>
+            <button type="button" class="btn btn-secondary" id="edAutoCropBtn">Auto-Kanten</button>
+            <button type="button" class="btn btn-secondary" id="edCropBtn" style="flex:1;min-width:140px;">Ecken / Zuschneiden</button>
             <button type="button" class="btn btn-secondary" id="edRotLBtn">↶ 90°</button>
             <button type="button" class="btn btn-secondary" id="edRotRBtn">↷ 90°</button>
           </div>
           <div class="form-grid" style="margin-top:12px;">
             <div class="field">
-              <label>Filter</label>
+              <label>Ausgabemodus</label>
               <select id="edFilter">
-                <option value="original">Original</option>
-                <option value="bw">Schwarz-Weiß (Dokument)</option>
-                <option value="magic">Magic Color (Weiß + Farbe)</option>
-                <option value="gray">Graustufen</option>
+                <option value="gray" selected>Graustufen (Schattenkorrektur)</option>
+                <option value="original">Farbe (Original)</option>
+                <option value="bw">Schwarz-Weiß (Adaptiv)</option>
               </select>
             </div>
             <div class="field">
@@ -338,7 +348,7 @@ HTML = """<!doctype html>
           </div>
         </div>
         <div class="card card-gap preview-box" id="scanPrevCard" style="display:none">
-          <div class="card-head"><div class="card-title">Vorschau</div><span id="scanPageCount"></span></div>
+          <div class="card-head"><div class="card-title">Vorschau (PDF)</div><span id="scanPageCount"></span></div>
           <img id="scanPrevImg" alt="Scan preview">
         </div>
         <div style="display:flex;gap:10px;flex-wrap:wrap;">
@@ -1043,8 +1053,8 @@ document.getElementById("scanInput").onchange = async (e) => {
   const imgs = files.filter(isImg);
   const pdfs = files.filter(f => !isImg(f));
   if (imgs.length && window.PrintHubEditor) {
-    await window.PrintHubEditor.loadImageFile(imgs[0]);
-    document.getElementById("scanFname").textContent = imgs[0].name + " (bereit zum Bearbeiten)";
+    await window.PrintHubEditor.addImageFiles(imgs);
+    document.getElementById("scanFname").textContent = imgs.length + " Foto(s) im Editor geladen";
     document.getElementById("scanPrevCard").style.display = "none";
   }
   scanFiles = pdfs;

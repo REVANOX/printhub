@@ -1,0 +1,35 @@
+# Optional: PrintHub with Caddy Reverse Proxy for automatic HTTPS
+# Smartphone camera APIs (getUserMedia) require HTTPS or localhost.
+# Replace printhub.example.com with your domain pointing to this server.
+services:
+  printhub:
+    image: ghcr.io/revanox/printhub:latest
+    container_name: printhub
+    restart: unless-stopped
+    environment:
+      TZ: Europe/Berlin
+      # PRINTHUB_AUTH_ENABLED: "true"
+      # PRINTHUB_USERNAME: admin
+      # PRINTHUB_PASSWORD: "change-me"
+    volumes:
+      - ./data:/data
+    expose:
+      - "8095"
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: printhub-caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile.example:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - printhub
+
+volumes:
+  caddy_data:
+  caddy_config:

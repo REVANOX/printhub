@@ -1,0 +1,3 @@
+printhub.example.com {
+    reverse_proxy printhub:8095
+}
